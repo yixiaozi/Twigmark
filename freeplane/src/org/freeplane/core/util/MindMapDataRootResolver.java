@@ -722,15 +722,46 @@ public final class MindMapDataRootResolver {
 		if (fromFile != null) {
 			return normalizeChosenConfigDirectory(fromFile);
 		}
+		// May run the first-launch chooser (working + config). That path already calls
+		// applyChosenConfigDirectory — must not open the same dialog again below.
 		final File working = getWorkingDirectory();
-		if (!configuringInteractively && !isHeadlessEnvironment()) {
-			return configureConfigDirectoryInteractively(working);
+		final File alreadyChosen = configDirectoryIfAlreadyResolved();
+		if (alreadyChosen != null) {
+			return alreadyChosen;
 		}
 		final File nested = nestedConfigDirectoryIfUsable(working);
 		if (nested != null) {
 			return nested;
 		}
+		if (!configuringInteractively && !isHeadlessEnvironment()) {
+			return configureConfigDirectoryInteractively(working);
+		}
 		return new File(working, CONFIG_DIR_NAME);
+	}
+
+	/**
+	 * Config path already known after {@link #getWorkingDirectory()} (marker, cache, or
+	 * system property written by the first-launch chooser).
+	 */
+	private static File configDirectoryIfAlreadyResolved() {
+		if (cachedConfigDirectory != null) {
+			return cachedConfigDirectory;
+		}
+		if (configDirectoryChosenThisSession) {
+			final File fromProp = usableDirectoryFromPath(System.getProperty(CONFIG_DIRECTORY_SYSTEM_PROPERTY));
+			if (fromProp != null) {
+				return normalizeChosenConfigDirectory(fromProp.getAbsoluteFile());
+			}
+		}
+		final File fromFile = readConfigDirectoryFile();
+		if (fromFile != null) {
+			return normalizeChosenConfigDirectory(fromFile);
+		}
+		final File fromProp = usableDirectoryFromPath(System.getProperty(CONFIG_DIRECTORY_SYSTEM_PROPERTY));
+		if (fromProp != null) {
+			return normalizeChosenConfigDirectory(fromProp.getAbsoluteFile());
+		}
+		return null;
 	}
 
 	private static boolean isHeadlessEnvironment() {
@@ -750,6 +781,10 @@ public final class MindMapDataRootResolver {
 	private static File configureConfigDirectoryInteractively(final File workingDirectory) {
 		if (configuringInteractively) {
 			return suggestedConfigDirectory(workingDirectory);
+		}
+		final File alreadyChosen = configDirectoryIfAlreadyResolved();
+		if (alreadyChosen != null) {
+			return alreadyChosen;
 		}
 		configuringInteractively = true;
 		try {
