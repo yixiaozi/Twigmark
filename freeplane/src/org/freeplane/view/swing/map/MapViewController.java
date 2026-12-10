@@ -749,22 +749,9 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 						mapSelection.scrollNodeToVisible(selected);
 					}
 				}
-				// Tab strip attaches the shared scroll pane after this method; a
-				// large map otherwise stays at canvas (0,0) until a second switch.
-				final Component shown = pNewMap;
-				EventQueue.invokeLater(new Runnable() {
-					public void run() {
-						if (viewportOverride != null && viewportOverride.getViewportComponent() != null) {
-							return;
-						}
-						if (shown != getMapViewComponent()) {
-							return;
-						}
-						if (shown instanceof MapView) {
-							((MapView) shown).ensureSelectedVisibleAfterShowing();
-						}
-					}
-				});
+				// Full validate()/ensureSelectedVisibleAfterShowing is done once from
+				// MapViewTabs after the shared scroll pane is mounted — avoid a second
+				// large-map layout pass here.
 				setZoomComboBox(getZoom());
 				obtainFocusForSelected();
 			}
@@ -778,7 +765,8 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 		}
 		setTitle();
 		controller.getViewController().viewNumberChanged(getViewNumber());
-		newModeController.getUserInputListenerFactory().updateMapList();
+		// setTitle() already scheduleUpdateMapList — do not rebuild the mindmaps
+		// menu synchronously on every tab switch (EDT stall with many open maps).
 		if (pNewMap != null) {
 			newModeController.setVisible(true);
 		}

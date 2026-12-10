@@ -158,7 +158,7 @@ public class ReminderTabPanel extends JPanel {
 			}
 
 			public void afterMapChange(MapModel oldMap, MapModel newMap) {
-				reloadReminders();
+				scheduleReloadReminders();
 			}
 		});
 	}

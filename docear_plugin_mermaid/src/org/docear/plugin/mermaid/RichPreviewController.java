@@ -9,6 +9,7 @@ import java.awt.event.MouseWheelEvent;
 import java.awt.event.MouseWheelListener;
 
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 
 import org.freeplane.core.ui.AMouseListener;
 import org.freeplane.core.util.LogUtils;
@@ -32,7 +33,10 @@ final class RichPreviewController {
 	private static final String HOOK_KEY = "org.docear.richpreview.hook";
 	private static final String MAP_HOOK_KEY = "org.docear.richpreview.map.hook";
 	private static final int HANDLE = 10;
+	private static final int ATTACH_DEBOUNCE_MS = 200;
 	private static volatile boolean installed;
+	private static Timer attachAllTimer;
+	private static MapView pendingAttachMapView;
 
 	private static volatile boolean resizing;
 	private static volatile MainView resizeView;
@@ -286,7 +290,7 @@ final class RichPreviewController {
 					public void afterViewChange(final java.awt.Component oldView,
 							final java.awt.Component newView) {
 						if (newView instanceof MapView) {
-							attachAllMainViews((MapView) newView);
+							scheduleAttachAll((MapView) newView);
 						}
 					}
 
@@ -297,7 +301,7 @@ final class RichPreviewController {
 					@Override
 					public void afterViewCreated(final java.awt.Component mapView) {
 						if (mapView instanceof MapView) {
-							attachAllMainViews((MapView) mapView);
+							scheduleAttachAll((MapView) mapView);
 						}
 					}
 
@@ -342,7 +346,41 @@ final class RichPreviewController {
 		});
 	}
 
+	private static void scheduleAttachAll(final MapView mapView) {
+		if (mapView == null) {
+			return;
+		}
+		pendingAttachMapView = mapView;
+		if (attachAllTimer == null) {
+			attachAllTimer = new Timer(ATTACH_DEBOUNCE_MS, new java.awt.event.ActionListener() {
+				@Override
+				public void actionPerformed(final java.awt.event.ActionEvent e) {
+					final MapView target = pendingAttachMapView;
+					pendingAttachMapView = null;
+					if (target == null) {
+						return;
+					}
+					try {
+						final Controller controller = Controller.getCurrentController();
+						if (controller == null || controller.getMapViewManager().getMapViewComponent() != target) {
+							return;
+						}
+						attachAllMainViews(target);
+					}
+					catch (Throwable t) {
+						LogUtils.warn("RichPreview: attachAll failed", t);
+					}
+				}
+			});
+			attachAllTimer.setRepeats(false);
+		}
+		attachAllTimer.restart();
+	}
+
 	private static void attachAllMainViews(final MapView mapView) {
+		if (mapView == null || mapView.getRoot() == null) {
+			return;
+		}
 		attachMapWheel(mapView);
 		RichPreviewScale.purgeLegacyZoomOnTree(mapView.getRoot().getModel());
 		attachToNodeView(mapView.getRoot());

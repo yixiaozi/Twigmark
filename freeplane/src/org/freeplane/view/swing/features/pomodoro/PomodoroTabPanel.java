@@ -565,7 +565,7 @@ public final class PomodoroTabPanel extends JPanel implements PomodoroSessionMan
 			}
 
 			public void afterMapChange(final MapModel oldMap, final MapModel newMap) {
-				reload();
+				queueReload();
 			}
 		});
 	}

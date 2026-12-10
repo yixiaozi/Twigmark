@@ -95,12 +95,7 @@ public final class MapTagFilterController {
 		});
 		Controller.getCurrentController().getMapViewManager().addMapViewChangeListener(new IMapViewChangeListener() {
 			public void afterViewChange(final Component oldView, final Component newView) {
-				SwingUtilities.invokeLater(new Runnable() {
-					public void run() {
-						applyCurrentMapFilter();
-						refreshUi();
-					}
-				});
+				scheduleViewChangeRefresh();
 			}
 
 			public void afterViewClose(final Component oldView) {
@@ -112,6 +107,32 @@ public final class MapTagFilterController {
 			public void beforeViewChange(final Component oldView, final Component newView) {
 			}
 		});
+	}
+
+	/**
+	 * Coalesce rapid tab switches so filter/tag recount is not stacked on the EDT
+	 * with sidebar reloads and menu rebuilds.
+	 */
+	private void scheduleViewChangeRefresh() {
+		if (!SwingUtilities.isEventDispatchThread()) {
+			SwingUtilities.invokeLater(new Runnable() {
+				public void run() {
+					scheduleViewChangeRefresh();
+				}
+			});
+			return;
+		}
+		pendingApplyFilter = true;
+		pendingRefreshMap = currentMap();
+		if (debounceTimer == null) {
+			debounceTimer = new Timer(REFRESH_DEBOUNCE_MS, new ActionListener() {
+				public void actionPerformed(final ActionEvent e) {
+					flushPendingNodeTextRefresh();
+				}
+			});
+			debounceTimer.setRepeats(false);
+		}
+		debounceTimer.restart();
 	}
 
 	/**

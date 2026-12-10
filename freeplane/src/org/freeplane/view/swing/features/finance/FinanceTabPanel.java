@@ -200,10 +200,14 @@ public final class FinanceTabPanel extends JPanel implements IMapViewChangeListe
 	}
 
 	public void afterViewChange(final Component oldView, final Component newView) {
-		if (listening && !FinanceLedgerService.isClosingAllMaps()) {
+		// Finance ledger is independent of which mind-map tab is active; skip when
+		// the side panel is hidden so tab switches do not pay for a full ledger refresh.
+		if (listening && isShowing() && !FinanceLedgerService.isClosingAllMaps()) {
 			SwingUtilities.invokeLater(new Runnable() {
 				public void run() {
-					refreshAll();
+					if (isShowing()) {
+						refreshAll();
+					}
 				}
 			});
 		}

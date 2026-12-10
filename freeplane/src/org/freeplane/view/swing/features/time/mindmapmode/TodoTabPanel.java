@@ -205,7 +205,7 @@ public class TodoTabPanel extends JPanel {
 			}
 
 			public void afterMapChange(MapModel oldMap, MapModel newMap) {
-				reloadTodos();
+				scheduleReloadTodos();
 			}
 		});
 	}

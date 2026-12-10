@@ -181,8 +181,8 @@ public class MapTagFilterOverlay implements MapTagFilterPanel.LayoutListener, Ma
 							public void run() {
 								userPositioned = false;
 								lastLocation = null;
-								MapTagFilterController.getInstance().applyCurrentMapFilter();
-								MapTagFilterController.getInstance().refreshUi();
+								// MapTagFilterController already applies filter + refreshUi
+								// on afterViewChange — only reposition the floating chrome here.
 								reposition(true);
 							}
 						});
