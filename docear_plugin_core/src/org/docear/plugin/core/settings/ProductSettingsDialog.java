@@ -261,18 +261,39 @@ public final class ProductSettingsDialog extends JDialog {
 			        getTitle(), JOptionPane.WARNING_MESSAGE);
 			return;
 		}
-		try {
-			TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
-			final File root = MindMapDataRootResolver.getWorkingDirectory();
-			final int count = new TwigmarkAuthClient().pushTree(root);
-			JOptionPane.showMessageDialog(this,
-			        TextUtils.format("ProductSettingsAction.account.sync_push_ok", Integer.valueOf(count),
-			                root.getAbsolutePath()),
-			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
-		}
-		catch (Exception ex) {
-			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
-		}
+		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+		final File root = MindMapDataRootResolver.getWorkingDirectory();
+		accountStatusLabel.setText(TextUtils.getText("ProductSettingsAction.account.sync_running"));
+		final ProductSettingsDialog dialog = this;
+		new Thread(new Runnable() {
+			public void run() {
+				try {
+					final TwigmarkAuthClient.SyncResult result = new TwigmarkAuthClient().pushCommit(root,
+					        "desktop push");
+					javax.swing.SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							accountStatusLabel.setText(accountStatusText());
+							JOptionPane.showMessageDialog(dialog,
+							        TextUtils.format("ProductSettingsAction.account.sync_push_ok",
+							                Integer.valueOf(result.entryCount), root.getAbsolutePath())
+							                + " (blobs↑" + result.blobsUploaded + ", commit "
+							                + (result.commitId == null ? "-" : result.commitId.substring(0, 8))
+							                + ")",
+							        dialog.getTitle(), JOptionPane.INFORMATION_MESSAGE);
+						}
+					});
+				}
+				catch (final Exception ex) {
+					javax.swing.SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							accountStatusLabel.setText(accountStatusText());
+							JOptionPane.showMessageDialog(dialog, ex.getMessage(), dialog.getTitle(),
+							        JOptionPane.ERROR_MESSAGE);
+						}
+					});
+				}
+			}
+		}, "twigmark-sync-push").start();
 	}
 
 	private void doAccountSyncPull() {
@@ -281,18 +302,36 @@ public final class ProductSettingsDialog extends JDialog {
 			        getTitle(), JOptionPane.WARNING_MESSAGE);
 			return;
 		}
-		try {
-			TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
-			final File root = MindMapDataRootResolver.getWorkingDirectory();
-			final int count = new TwigmarkAuthClient().pullTree(root);
-			JOptionPane.showMessageDialog(this,
-			        TextUtils.format("ProductSettingsAction.account.sync_pull_ok", Integer.valueOf(count),
-			                root.getAbsolutePath()),
-			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
-		}
-		catch (Exception ex) {
-			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
-		}
+		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+		final File root = MindMapDataRootResolver.getWorkingDirectory();
+		accountStatusLabel.setText(TextUtils.getText("ProductSettingsAction.account.sync_running"));
+		final ProductSettingsDialog dialog = this;
+		new Thread(new Runnable() {
+			public void run() {
+				try {
+					final TwigmarkAuthClient.SyncResult result = new TwigmarkAuthClient().pullCommit(root);
+					javax.swing.SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							accountStatusLabel.setText(accountStatusText());
+							JOptionPane.showMessageDialog(dialog,
+							        TextUtils.format("ProductSettingsAction.account.sync_pull_ok",
+							                Integer.valueOf(result.entryCount), root.getAbsolutePath())
+							                + " (blobs↓" + result.blobsDownloaded + ")",
+							        dialog.getTitle(), JOptionPane.INFORMATION_MESSAGE);
+						}
+					});
+				}
+				catch (final Exception ex) {
+					javax.swing.SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							accountStatusLabel.setText(accountStatusText());
+							JOptionPane.showMessageDialog(dialog, ex.getMessage(), dialog.getTitle(),
+							        JOptionPane.ERROR_MESSAGE);
+						}
+					});
+				}
+			}
+		}, "twigmark-sync-pull").start();
 	}
 
 	private static String accountStatusText() {

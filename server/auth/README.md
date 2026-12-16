@@ -10,13 +10,20 @@
 | `POST` | `/api/auth/login` | `{username\|email, password}` → `{ok, token, expiresIn, user}` |
 | `GET` | `/api/auth/me` | `Authorization: Bearer <token>` |
 | `POST` | `/api/auth/logout` | `Authorization: Bearer <token>` |
-| `GET` | `/api/files` | 列出当前用户的 `.mm` |
-| `GET` | `/api/files/<name>` | 下载导图（服务端为最终权威） |
-| `PUT` | `/api/files/<name>` | 上传/覆盖导图（原始字节） |
-| `DELETE` | `/api/files/<name>` | 删除远程导图 |
+| `GET` | `/api/files` | 列出当前用户工作树（物化 checkout） |
+| `GET` | `/api/files/<rel>` | 按相对路径下载文件 |
+| `PUT` | `/api/files/<rel>` | 上传/覆盖文件（兼容旧客户端） |
+| `DELETE` | `/api/files/<rel>` | 删除远程文件 |
+| `GET` | `/api/sync/head` | 当前 commit（自研增量同步 HEAD） |
+| `GET` | `/api/sync/history` | 最近 commits |
+| `GET` | `/api/sync/tree` | 分页 path→blob（`commit`/`limit`/`cursor`） |
+| `POST` | `/api/sync/blobs/check` | `{hashes}` → `{missing}` |
+| `PUT`/`GET` | `/api/sync/blob/<sha256>` | 上传/下载内容寻址 blob（按用户隔离） |
+| `POST` | `/api/sync/commits` | 提交树（fast-forward）并物化 checkout |
 | `GET` | `/health` | 健康检查 |
 
-密码：**PBKDF2-HMAC-SHA256**（默认 210000 次迭代 + 随机盐）。会话令牌 `tm_…`，库中只存 SHA-256。导图正文落在 `FILES_ROOT/<userId>/*.mm`（真实文件，不进 SQLite）。
+密码：**PBKDF2-HMAC-SHA256**（默认 210000 次迭代 + 随机盐）。会话令牌 `tm_…`，库中只存 SHA-256。  
+同步主路径为自研 **blob + commit 树**（非 Git 传输）；checkout 物化到 `FILES_ROOT/<userId>/`。真 Git 仅可作为独立备份手段。
 
 ## 本地运行
 

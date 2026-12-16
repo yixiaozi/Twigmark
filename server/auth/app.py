@@ -10,14 +10,17 @@ Endpoints:
   GET  /api/files/<rel>    download any file by relative path (server authoritative)
   PUT  /api/files/<rel>    upload/replace any file (creates parent dirs)
   DELETE /api/files/<rel>  delete remote file
+  GET  /api/sync/head      current commit (Git-like HEAD)
+  GET  /api/sync/history   recent commits
+  GET  /api/sync/tree      paginated path→blob listing (?commit=&limit=&cursor=)
+  POST /api/sync/blobs/check  {hashes:[...]} → {missing:[...]}
+  PUT  /api/sync/blob/<sha256>  upload content-addressed blob
+  GET  /api/sync/blob/<sha256>  download blob
+  POST /api/sync/commits   create commit from entries (fast-forward)
   GET  /health
 
-Per-user tree lives under FILES_ROOT/<user_id>/ (real files, not SQLite).
-Paths are relative, preserve nested folders; all file types allowed.
-
-Out of scope (accepted): absolute paths / eagle:// outside the working tree are not
-copied into the user tree; open SQLite/_data under the tree is skipped; conflict
-policy is server-wins on pull (last PUT wins on push). Max upload MAX_FILE_BYTES.
+Legacy per-user tree: FILES_ROOT/<user_id>/ (materialized checkout).
+Git-like store: BLOBS_ROOT/<hh>/<sha256> + sync_* tables (dedupe + history).
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
+import sync_store
+
 HOST = os.environ.get("TWIGMARK_AUTH_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TWIGMARK_AUTH_PORT", "7730"))
 DB_PATH = os.environ.get(
@@ -44,6 +49,10 @@ DB_PATH = os.environ.get(
 FILES_ROOT = os.environ.get(
     "TWIGMARK_AUTH_FILES",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "files"),
+)
+BLOBS_ROOT = os.environ.get(
+    "TWIGMARK_AUTH_BLOBS",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "blobs"),
 )
 CORS_ORIGINS = [
     o.strip()
@@ -105,9 +114,11 @@ def _ensure_db() -> None:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)"
             )
+            sync_store.ensure_sync_schema(conn)
             conn.commit()
         finally:
             conn.close()
+    sync_store.ensure_blob_dirs(BLOBS_ROOT)
 
 
 def _connect() -> sqlite3.Connection:
@@ -485,7 +496,82 @@ class AuthHandler(BaseHTTPRequestHandler):
                 data = read_user_file(user["id"], name)
                 self._send_bytes(200, data, "application/octet-stream")
                 return
+            if path_norm == "/api/sync/head":
+                user = resolve_session(self._bearer())
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        head = sync_store.get_head(conn, user["id"])
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, "head": head})
+                return
+            if path_norm == "/api/sync/history":
+                user = resolve_session(self._bearer())
+                qs = sync_store.parse_query(self.path)
+                limit = int((qs.get("limit") or ["20"])[0])
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        items = sync_store.list_history(conn, user["id"], limit)
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, "commits": items})
+                return
+            if path_norm == "/api/sync/tree":
+                user = resolve_session(self._bearer())
+                qs = sync_store.parse_query(self.path)
+                commit_id = (qs.get("commit") or [""])[0]
+                if not commit_id:
+                    with _DB_LOCK:
+                        conn = _connect()
+                        try:
+                            head = sync_store.get_head(conn, user["id"])
+                        finally:
+                            conn.close()
+                    if head is None:
+                        self._send(
+                            200,
+                            {
+                                "ok": True,
+                                "commitId": None,
+                                "entries": [],
+                                "nextCursor": None,
+                                "hasMore": False,
+                            },
+                        )
+                        return
+                    commit_id = head["id"]
+                limit = int((qs.get("limit") or [str(sync_store.DEFAULT_PAGE)])[0])
+                cursor = unquote((qs.get("cursor") or [""])[0])
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        page = sync_store.list_tree_page(
+                            conn, user["id"], commit_id, limit, cursor
+                        )
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, **page})
+                return
+            if path_norm.startswith("/api/sync/blob/"):
+                user = resolve_session(self._bearer())
+                digest = path_norm[len("/api/sync/blob/") :]
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        data = sync_store.get_blob_bytes(
+                            conn, BLOBS_ROOT, user["id"], digest
+                        )
+                    finally:
+                        conn.close()
+                self._send_bytes(200, data, "application/octet-stream")
+                return
             raise ApiError(404, "not_found", "接口不存在")
+        except sync_store.SyncError as err:
+            self._send_error(ApiError(err.status, err.code, err.message))
         except ApiError as err:
             self._send_error(err)
         except Exception as exc:  # noqa: BLE001
@@ -512,7 +598,65 @@ class AuthHandler(BaseHTTPRequestHandler):
                 logout_session(self._bearer())
                 self._send(200, {"ok": True})
                 return
+            if path == "/api/sync/blobs/check":
+                user = resolve_session(self._bearer())
+                hashes = data.get("hashes") or []
+                if not isinstance(hashes, list):
+                    raise ApiError(400, "invalid_json", "hashes 须为数组")
+                if len(hashes) > sync_store.MAX_CHECK_HASHES:
+                    raise ApiError(400, "too_many", "一次最多检查 2000 个 hash")
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        missing = sync_store.missing_blobs(
+                            conn,
+                            BLOBS_ROOT,
+                            user["id"],
+                            [str(h).lower() for h in hashes],
+                        )
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, "missing": missing})
+                return
+            if path == "/api/sync/commits":
+                user = resolve_session(self._bearer())
+                parent_id = data.get("parentId") or data.get("parent_id")
+                if parent_id is not None:
+                    parent_id = str(parent_id) or None
+                message = str(data.get("message") or "")
+                entries = data.get("entries") or []
+                if not isinstance(entries, list):
+                    raise ApiError(400, "invalid_json", "entries 须为数组")
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        commit = sync_store.create_commit(
+                            conn,
+                            BLOBS_ROOT,
+                            user["id"],
+                            parent_id,
+                            message,
+                            entries,
+                            _utc_now(),
+                            _normalize_rel_path,
+                        )
+                        sync_store.materialize_commit(
+                            conn,
+                            BLOBS_ROOT,
+                            _user_dir(user["id"]),
+                            user["id"],
+                            commit["id"],
+                            _normalize_rel_path,
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self._send(201, {"ok": True, "commit": commit})
+                return
             raise ApiError(404, "not_found", "接口不存在")
+        except sync_store.SyncError as err:
+            self._send_error(ApiError(err.status, err.code, err.message))
         except ApiError as err:
             self._send_error(err)
         except Exception as exc:  # noqa: BLE001
@@ -522,6 +666,27 @@ class AuthHandler(BaseHTTPRequestHandler):
         try:
             path = urlparse(self.path).path
             path_norm = path.rstrip("/") or "/"
+            if path_norm.startswith("/api/sync/blob/"):
+                user = resolve_session(self._bearer())
+                digest = path_norm[len("/api/sync/blob/") :].lower()
+                content = self._read_body(MAX_FILE_BYTES)
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        meta = sync_store.put_blob(
+                            conn,
+                            BLOBS_ROOT,
+                            user["id"],
+                            digest,
+                            content,
+                            _utc_now(),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, "blob": meta})
+                return
             if not path_norm.startswith("/api/files/"):
                 raise ApiError(404, "not_found", "接口不存在")
             user = resolve_session(self._bearer())
@@ -529,6 +694,8 @@ class AuthHandler(BaseHTTPRequestHandler):
             content = self._read_body(MAX_FILE_BYTES)
             meta = write_user_file(user["id"], name, content)
             self._send(200, {"ok": True, "file": meta})
+        except sync_store.SyncError as err:
+            self._send_error(ApiError(err.status, err.code, err.message))
         except ApiError as err:
             self._send_error(err)
         except Exception as exc:  # noqa: BLE001

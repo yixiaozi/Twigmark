@@ -11,8 +11,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.freeplane.core.resources.ResourceController;
 
@@ -139,52 +144,281 @@ public final class TwigmarkAuthClient {
 	}
 
 	/**
-	 * Push every regular file under localRoot to the server, preserving relative paths.
-	 * @return number of files uploaded
+	 * Legacy full-tree upload (one HTTP PUT per file). Prefer {@link #pushCommit}.
 	 */
 	public int pushTree(final File localRoot) throws IOException {
+		return pushCommit(localRoot, "full pushTree fallback").entryCount;
+	}
+
+	/**
+	 * Legacy full-tree download. Prefer {@link #pullCommit}.
+	 */
+	public int pullTree(final File localRoot) throws IOException {
+		return pullCommit(localRoot).entryCount;
+	}
+
+	/**
+	 * Git-like incremental push: hash local files, upload only missing blobs, create commit.
+	 */
+	public SyncResult pushCommit(final File localRoot, final String message) throws IOException {
 		if (localRoot == null || !localRoot.isDirectory()) {
 			throw new IOException("Local sync root is not a directory");
 		}
 		final List files = new ArrayList();
 		collectFiles(localRoot, localRoot, files);
-		int count = 0;
+		final List entries = new ArrayList();
+		final Map hashToBytes = new HashMap();
 		for (int i = 0; i < files.size(); i++) {
 			final File file = (File) files.get(i);
-			final String rel = relativePath(localRoot, file);
-			uploadFile(rel, readFile(file));
-			count++;
+			final String rel = sanitizeRelativePath(relativePath(localRoot, file));
+			final byte[] data = readFile(file);
+			final String hash = sha256Hex(data);
+			hashToBytes.put(hash, data);
+			final StringBuilder entry = new StringBuilder();
+			entry.append("{\"path\":\"").append(jsonEscape(rel)).append("\",\"blobHash\":\"")
+			        .append(hash).append("\",\"size\":").append(data.length).append('}');
+			entries.add(entry.toString());
 		}
-		return count;
+		final List hashes = new ArrayList(hashToBytes.keySet());
+		final List missing = checkMissingBlobs(hashes);
+		int uploaded = 0;
+		for (int i = 0; i < missing.size(); i++) {
+			final String hash = (String) missing.get(i);
+			uploadBlob(hash, (byte[]) hashToBytes.get(hash));
+			uploaded++;
+		}
+		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
+		final String parentId = extractNestedString(headJson, "head", "id");
+		final StringBuilder body = new StringBuilder();
+		body.append("{\"parentId\":");
+		if (parentId == null || parentId.length() == 0) {
+			body.append("null");
+		}
+		else {
+			body.append('"').append(jsonEscape(parentId)).append('"');
+		}
+		body.append(",\"message\":\"").append(jsonEscape(message == null ? "" : message)).append("\",\"entries\":[");
+		for (int i = 0; i < entries.size(); i++) {
+			if (i > 0) {
+				body.append(',');
+			}
+			body.append((String) entries.get(i));
+		}
+		body.append("]}");
+		final String response = request("POST", "/api/sync/commits", body.toString(), requireToken(),
+		        "application/json");
+		final String commitId = extractNestedString(response, "commit", "id");
+		final String countStr = extractNestedString(response, "commit", "entryCount");
+		int entryCount = entries.size();
+		try {
+			if (countStr != null) {
+				entryCount = Integer.parseInt(countStr);
+			}
+		}
+		catch (NumberFormatException ignore) {
+		}
+		return new SyncResult(commitId, entryCount, uploaded, 0);
 	}
 
 	/**
-	 * Pull every remote file into localRoot, creating parent directories as needed.
-	 * Server wins on conflicts (overwrites local).
-	 * @return number of files downloaded
+	 * Git-like incremental pull: paginate remote tree, download only missing blobs, materialize.
 	 */
-	public int pullTree(final File localRoot) throws IOException {
+	public SyncResult pullCommit(final File localRoot) throws IOException {
 		if (localRoot == null) {
 			throw new IOException("Local sync root is required");
 		}
 		if (!localRoot.exists() && !localRoot.mkdirs()) {
 			throw new IOException("Cannot create sync root: " + localRoot.getAbsolutePath());
 		}
-		final String json = listFilesJson();
-		final List paths = extractPathList(json);
-		int count = 0;
-		for (int i = 0; i < paths.size(); i++) {
-			final String rel = (String) paths.get(i);
-			final byte[] data = downloadFile(rel);
-			final File target = new File(localRoot, rel.replace('/', File.separatorChar));
+		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
+		final String commitId = extractNestedString(headJson, "head", "id");
+		if (commitId == null || commitId.length() == 0) {
+			return new SyncResult(null, 0, 0, 0);
+		}
+		final List remoteEntries = new ArrayList();
+		String cursor = null;
+		while (true) {
+			String path = "/api/sync/tree?commit=" + URLEncoder.encode(commitId, "UTF-8") + "&limit=500";
+			if (cursor != null && cursor.length() > 0) {
+				path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
+			}
+			final String pageJson = request("GET", path, null, requireToken(), null);
+			final List page = extractTreeEntries(pageJson);
+			remoteEntries.addAll(page);
+			final String next = extractString(pageJson, "nextCursor");
+			final String hasMore = extractString(pageJson, "hasMore");
+			if (next == null || next.length() == 0 || "false".equals(hasMore) || page.isEmpty()) {
+				break;
+			}
+			cursor = next;
+		}
+		final Set wanted = new HashSet();
+		int downloaded = 0;
+		for (int i = 0; i < remoteEntries.size(); i++) {
+			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
+			wanted.add(entry.path);
+			final File target = new File(localRoot, entry.path.replace('/', File.separatorChar));
+			if (target.isFile() && entry.blobHash.equals(sha256Hex(readFile(target)))) {
+				continue;
+			}
+			final byte[] data = downloadBlob(entry.blobHash);
 			final File parent = target.getParentFile();
 			if (parent != null && !parent.exists() && !parent.mkdirs()) {
 				throw new IOException("Cannot create directory: " + parent.getAbsolutePath());
 			}
 			writeFile(target, data);
-			count++;
+			downloaded++;
 		}
-		return count;
+		// Remove local files not in remote tree (same skip rules as push collect).
+		final List localFiles = new ArrayList();
+		collectFiles(localRoot, localRoot, localFiles);
+		for (int i = 0; i < localFiles.size(); i++) {
+			final File file = (File) localFiles.get(i);
+			final String rel = relativePath(localRoot, file).replace(File.separatorChar, '/');
+			if (!wanted.contains(rel)) {
+				file.delete();
+			}
+		}
+		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded);
+	}
+
+	private List checkMissingBlobs(final List hashes) throws IOException {
+		final StringBuilder body = new StringBuilder("{\"hashes\":[");
+		for (int i = 0; i < hashes.size(); i++) {
+			if (i > 0) {
+				body.append(',');
+			}
+			body.append('"').append(jsonEscape((String) hashes.get(i))).append('"');
+		}
+		body.append("]}");
+		final String response = request("POST", "/api/sync/blobs/check", body.toString(), requireToken(),
+		        "application/json");
+		return extractStringArray(response, "missing");
+	}
+
+	private void uploadBlob(final String hash, final byte[] data) throws IOException {
+		requestBytes("PUT", "/api/sync/blob/" + hash, data == null ? new byte[0] : data, requireToken(),
+		        "application/octet-stream");
+	}
+
+	private byte[] downloadBlob(final String hash) throws IOException {
+		return requestRaw("GET", "/api/sync/blob/" + hash, null, requireToken(), null);
+	}
+
+	private static String sha256Hex(final byte[] data) throws IOException {
+		try {
+			final MessageDigest md = MessageDigest.getInstance("SHA-256");
+			final byte[] dig = md.digest(data == null ? new byte[0] : data);
+			final StringBuilder sb = new StringBuilder(dig.length * 2);
+			for (int i = 0; i < dig.length; i++) {
+				sb.append(String.format("%02x", Integer.valueOf(dig[i] & 0xff)));
+			}
+			return sb.toString();
+		}
+		catch (Exception e) {
+			throw new IOException("SHA-256 unavailable", e);
+		}
+	}
+
+	private static List extractStringArray(final String json, final String field) {
+		final List out = new ArrayList();
+		if (json == null) {
+			return out;
+		}
+		final String key = "\"" + field + "\"";
+		int idx = json.indexOf(key);
+		if (idx < 0) {
+			return out;
+		}
+		idx = json.indexOf('[', idx);
+		if (idx < 0) {
+			return out;
+		}
+		int end = json.indexOf(']', idx);
+		if (end < 0) {
+			return out;
+		}
+		final String inner = json.substring(idx + 1, end);
+		int q = 0;
+		while (q < inner.length()) {
+			final int a = inner.indexOf('"', q);
+			if (a < 0) {
+				break;
+			}
+			final StringBuilder sb = new StringBuilder();
+			int p = a + 1;
+			while (p < inner.length()) {
+				final char c = inner.charAt(p++);
+				if (c == '\\' && p < inner.length()) {
+					sb.append(inner.charAt(p++));
+				}
+				else if (c == '"') {
+					break;
+				}
+				else {
+					sb.append(c);
+				}
+			}
+			out.add(sb.toString());
+			q = p;
+		}
+		return out;
+	}
+
+	private static List extractTreeEntries(final String json) {
+		final List out = new ArrayList();
+		if (json == null) {
+			return out;
+		}
+		int idx = 0;
+		while (true) {
+			idx = json.indexOf("\"path\"", idx);
+			if (idx < 0) {
+				break;
+			}
+			final String path = extractString(json.substring(idx), "path");
+			final String blob = extractString(json.substring(idx), "blobHash");
+			final String sizeStr = extractString(json.substring(idx), "size");
+			idx += 6;
+			if (path == null || blob == null) {
+				continue;
+			}
+			int size = 0;
+			try {
+				size = Integer.parseInt(sizeStr);
+			}
+			catch (Exception ignore) {
+			}
+			out.add(new TreeEntry(path, blob, size));
+		}
+		return out;
+	}
+
+	private static final class TreeEntry {
+		final String path;
+		final String blobHash;
+		final int size;
+
+		TreeEntry(final String path, final String blobHash, final int size) {
+			this.path = path;
+			this.blobHash = blobHash;
+			this.size = size;
+		}
+	}
+
+	public static final class SyncResult {
+		public final String commitId;
+		public final int entryCount;
+		public final int blobsUploaded;
+		public final int blobsDownloaded;
+
+		public SyncResult(final String commitId, final int entryCount, final int blobsUploaded,
+		        final int blobsDownloaded) {
+			this.commitId = commitId;
+			this.entryCount = entryCount;
+			this.blobsUploaded = blobsUploaded;
+			this.blobsDownloaded = blobsDownloaded;
+		}
 	}
 
 	public static String currentToken() {
