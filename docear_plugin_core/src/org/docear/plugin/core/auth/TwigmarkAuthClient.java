@@ -1,18 +1,25 @@
 package org.docear.plugin.core.auth;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.freeplane.core.resources.ResourceController;
 
 /**
- * HTTP client for Twigmark account auth + per-user mind-map file sync.
- * Server is authoritative for uploaded .mm files under the signed-in user.
+ * HTTP client for Twigmark account auth + per-user whole-tree file sync.
+ * Server is authoritative for files under the signed-in user's directory tree.
+ * Relative paths are preserved (mm, md, pdf, images, and any other files).
  */
 public final class TwigmarkAuthClient {
 	public static final String PROP_API_BASE = "twigmark.auth.api_base";
@@ -23,7 +30,7 @@ public final class TwigmarkAuthClient {
 	public static final String DEFAULT_API_BASE = "https://twigmark.com";
 
 	private static final int CONNECT_TIMEOUT_MS = 15000;
-	private static final int READ_TIMEOUT_MS = 30000;
+	private static final int READ_TIMEOUT_MS = 120000;
 	private static final Charset UTF8 = Charset.forName("UTF-8");
 
 	private final String apiBase;
@@ -102,16 +109,82 @@ public final class TwigmarkAuthClient {
 		return request("GET", "/api/files", null, token, null);
 	}
 
+	/** @deprecated use {@link #uploadFile(String, byte[])} */
 	public void uploadMindMap(final String fileName, final byte[] content) throws IOException {
-		final String token = requireToken();
-		final String safe = sanitizeFileName(fileName);
-		requestBytes("PUT", "/api/files/" + safe, content, token, "application/x-freemind");
+		uploadFile(fileName, content);
 	}
 
+	/** @deprecated use {@link #downloadFile(String)} */
 	public byte[] downloadMindMap(final String fileName) throws IOException {
+		return downloadFile(fileName);
+	}
+
+	public void uploadFile(final String relativePath, final byte[] content) throws IOException {
 		final String token = requireToken();
-		final String safe = sanitizeFileName(fileName);
-		return requestRaw("GET", "/api/files/" + safe, null, token, null);
+		final String safe = sanitizeRelativePath(relativePath);
+		requestBytes("PUT", "/api/files/" + encodePath(safe), content == null ? new byte[0] : content, token,
+		        "application/octet-stream");
+	}
+
+	public byte[] downloadFile(final String relativePath) throws IOException {
+		final String token = requireToken();
+		final String safe = sanitizeRelativePath(relativePath);
+		return requestRaw("GET", "/api/files/" + encodePath(safe), null, token, null);
+	}
+
+	public void deleteFile(final String relativePath) throws IOException {
+		final String token = requireToken();
+		final String safe = sanitizeRelativePath(relativePath);
+		request("DELETE", "/api/files/" + encodePath(safe), null, token, null);
+	}
+
+	/**
+	 * Push every regular file under localRoot to the server, preserving relative paths.
+	 * @return number of files uploaded
+	 */
+	public int pushTree(final File localRoot) throws IOException {
+		if (localRoot == null || !localRoot.isDirectory()) {
+			throw new IOException("Local sync root is not a directory");
+		}
+		final List files = new ArrayList();
+		collectFiles(localRoot, localRoot, files);
+		int count = 0;
+		for (int i = 0; i < files.size(); i++) {
+			final File file = (File) files.get(i);
+			final String rel = relativePath(localRoot, file);
+			uploadFile(rel, readFile(file));
+			count++;
+		}
+		return count;
+	}
+
+	/**
+	 * Pull every remote file into localRoot, creating parent directories as needed.
+	 * Server wins on conflicts (overwrites local).
+	 * @return number of files downloaded
+	 */
+	public int pullTree(final File localRoot) throws IOException {
+		if (localRoot == null) {
+			throw new IOException("Local sync root is required");
+		}
+		if (!localRoot.exists() && !localRoot.mkdirs()) {
+			throw new IOException("Cannot create sync root: " + localRoot.getAbsolutePath());
+		}
+		final String json = listFilesJson();
+		final List paths = extractPathList(json);
+		int count = 0;
+		for (int i = 0; i < paths.size(); i++) {
+			final String rel = (String) paths.get(i);
+			final byte[] data = downloadFile(rel);
+			final File target = new File(localRoot, rel.replace('/', File.separatorChar));
+			final File parent = target.getParentFile();
+			if (parent != null && !parent.exists() && !parent.mkdirs()) {
+				throw new IOException("Cannot create directory: " + parent.getAbsolutePath());
+			}
+			writeFile(target, data);
+			count++;
+		}
+		return count;
 	}
 
 	public static String currentToken() {
@@ -210,7 +283,7 @@ public final class TwigmarkAuthClient {
 			return new byte[0];
 		}
 		final ByteArrayOutputStream buf = new ByteArrayOutputStream();
-		final byte[] chunk = new byte[4096];
+		final byte[] chunk = new byte[8192];
 		int n;
 		try {
 			while ((n = in.read(chunk)) >= 0) {
@@ -223,6 +296,160 @@ public final class TwigmarkAuthClient {
 		return buf.toByteArray();
 	}
 
+	private static byte[] readFile(final File file) throws IOException {
+		final FileInputStream in = new FileInputStream(file);
+		try {
+			return readAll(in);
+		}
+		finally {
+			in.close();
+		}
+	}
+
+	private static void writeFile(final File file, final byte[] data) throws IOException {
+		final FileOutputStream out = new FileOutputStream(file);
+		try {
+			out.write(data == null ? new byte[0] : data);
+		}
+		finally {
+			out.close();
+		}
+	}
+
+	private static void collectFiles(final File root, final File dir, final List out) {
+		final File[] children = dir.listFiles();
+		if (children == null) {
+			return;
+		}
+		for (int i = 0; i < children.length; i++) {
+			final File child = children[i];
+			final String name = child.getName();
+			if (shouldSkipDir(name) && child.isDirectory()) {
+				continue;
+			}
+			if (child.isDirectory()) {
+				collectFiles(root, child, out);
+			}
+			else if (child.isFile() && !shouldSkipFile(name)) {
+				out.add(child);
+			}
+		}
+	}
+
+	private static boolean shouldSkipDir(final String name) {
+		return ".git".equals(name) || "_data".equals(name) || ".data".equals(name) || ".Twigmark".equals(name)
+		        || "__MACOSX".equals(name);
+	}
+
+	private static boolean shouldSkipFile(final String name) {
+		final String lower = name.toLowerCase();
+		return lower.endsWith(".tmp") || lower.endsWith(".part") || lower.endsWith(".swp") || name.endsWith("~")
+		        || ".DS_Store".equals(name) || "Thumbs.db".equals(name);
+	}
+
+	private static String relativePath(final File root, final File file) throws IOException {
+		final String rootPath = root.getCanonicalPath();
+		final String filePath = file.getCanonicalPath();
+		if (!filePath.startsWith(rootPath)) {
+			throw new IOException("File outside sync root: " + filePath);
+		}
+		String rel = filePath.substring(rootPath.length());
+		while (rel.startsWith(File.separator)) {
+			rel = rel.substring(1);
+		}
+		return rel.replace(File.separatorChar, '/');
+	}
+
+	static String sanitizeRelativePath(final String relativePath) throws IOException {
+		if (relativePath == null || relativePath.trim().length() == 0) {
+			throw new IOException("Missing file path");
+		}
+		String path = relativePath.trim().replace('\\', '/');
+		while (path.startsWith("/")) {
+			path = path.substring(1);
+		}
+		if (path.length() == 0 || path.equals(".") || path.indexOf("..") >= 0) {
+			throw new IOException("Invalid relative path");
+		}
+		final String[] parts = path.split("/");
+		final StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < parts.length; i++) {
+			final String part = parts[i];
+			if (part.length() == 0 || part.equals(".")) {
+				continue;
+			}
+			if (part.equals("..") || !part.matches("^[A-Za-z0-9._\\- \\u4e00-\\u9fff]+$")) {
+				throw new IOException("Invalid path segment: " + part);
+			}
+			if (sb.length() > 0) {
+				sb.append('/');
+			}
+			sb.append(part);
+		}
+		if (sb.length() == 0) {
+			throw new IOException("Invalid relative path");
+		}
+		return sb.toString();
+	}
+
+	private static String encodePath(final String relativePath) throws IOException {
+		try {
+			final String[] parts = relativePath.split("/");
+			final StringBuilder sb = new StringBuilder();
+			for (int i = 0; i < parts.length; i++) {
+				if (i > 0) {
+					sb.append('/');
+				}
+				sb.append(URLEncoder.encode(parts[i], "UTF-8").replace("+", "%20"));
+			}
+			return sb.toString();
+		}
+		catch (Exception e) {
+			throw new IOException("Cannot encode path: " + relativePath, e);
+		}
+	}
+
+	private static List extractPathList(final String json) {
+		final List paths = new ArrayList();
+		if (json == null) {
+			return paths;
+		}
+		int idx = 0;
+		while (true) {
+			idx = json.indexOf("\"path\"", idx);
+			if (idx < 0) {
+				break;
+			}
+			idx += 6;
+			final int colon = json.indexOf(':', idx);
+			if (colon < 0) {
+				break;
+			}
+			int q = json.indexOf('"', colon + 1);
+			if (q < 0) {
+				break;
+			}
+			final StringBuilder sb = new StringBuilder();
+			q++;
+			while (q < json.length()) {
+				final char c = json.charAt(q++);
+				if (c == '\\' && q < json.length()) {
+					sb.append(json.charAt(q++));
+				}
+				else if (c == '"') {
+					break;
+				}
+				else {
+					sb.append(c);
+				}
+			}
+			if (sb.length() > 0) {
+				paths.add(sb.toString());
+			}
+		}
+		return paths;
+	}
+
 	private static String trimSlash(final String value) {
 		if (value == null) {
 			return "";
@@ -232,24 +459,6 @@ public final class TwigmarkAuthClient {
 			v = v.substring(0, v.length() - 1);
 		}
 		return v;
-	}
-
-	private static String sanitizeFileName(final String fileName) throws IOException {
-		if (fileName == null) {
-			throw new IOException("Missing file name");
-		}
-		String name = fileName.trim().replace('\\', '/');
-		final int slash = name.lastIndexOf('/');
-		if (slash >= 0) {
-			name = name.substring(slash + 1);
-		}
-		if (!name.toLowerCase().endsWith(".mm")) {
-			name = name + ".mm";
-		}
-		if (!name.matches("^[A-Za-z0-9._\\-\\u4e00-\\u9fff]+\\.mm$")) {
-			throw new IOException("Invalid mind-map file name");
-		}
-		return name;
 	}
 
 	private static String jsonEscape(final String value) {

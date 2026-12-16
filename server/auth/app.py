@@ -6,13 +6,18 @@ Endpoints:
   POST /api/auth/login     {username|email, password}  → {token, user}
   GET  /api/auth/me        Authorization: Bearer <token>
   POST /api/auth/logout    Authorization: Bearer <token>
-  GET  /api/files          list mind maps for the signed-in user
-  GET  /api/files/<name>   download .mm (server is authoritative)
-  PUT  /api/files/<name>   upload/replace .mm bytes
-  DELETE /api/files/<name> delete remote .mm
+  GET  /api/files          recursive list of all files (relative paths)
+  GET  /api/files/<rel>    download any file by relative path (server authoritative)
+  PUT  /api/files/<rel>    upload/replace any file (creates parent dirs)
+  DELETE /api/files/<rel>  delete remote file
   GET  /health
 
-Mind-map bodies are stored as real files under FILES_ROOT/<user_id>/ (not in SQLite).
+Per-user tree lives under FILES_ROOT/<user_id>/ (real files, not SQLite).
+Paths are relative, preserve nested folders; all file types allowed.
+
+Out of scope (accepted): absolute paths / eagle:// outside the working tree are not
+copied into the user tree; open SQLite/_data under the tree is skipped; conflict
+policy is server-wins on pull (last PUT wins on push). Max upload MAX_FILE_BYTES.
 """
 
 from __future__ import annotations
@@ -50,11 +55,14 @@ CORS_ORIGINS = [
 ]
 TOKEN_TTL_SECONDS = int(os.environ.get("TWIGMARK_AUTH_TOKEN_TTL", str(60 * 60 * 24 * 30)))
 PBKDF2_ITERATIONS = int(os.environ.get("TWIGMARK_AUTH_PBKDF2_ITERS", "210000"))
-MAX_FILE_BYTES = int(os.environ.get("TWIGMARK_AUTH_MAX_FILE_BYTES", str(20 * 1024 * 1024)))
+MAX_FILE_BYTES = int(os.environ.get("TWIGMARK_AUTH_MAX_FILE_BYTES", str(100 * 1024 * 1024)))
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
+# One path segment: letters, digits, underscore, dot, hyphen, common CJK.
+PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._\- \u4e00-\u9fff]+$")
+SKIP_DIR_NAMES = {".git", "_data", ".data", ".Twigmark", "__MACOSX"}
+SKIP_FILE_SUFFIXES = (".tmp", ".part", ".swp", "~")
 
 _DB_LOCK = threading.RLock()
 
@@ -270,44 +278,78 @@ def _user_dir(user_id: str) -> str:
     return path
 
 
-def _safe_mm_name(name: str) -> str:
+def _normalize_rel_path(name: str) -> str:
+    """Validate and normalize a relative path inside the user tree."""
     raw = unquote(name or "").strip().replace("\\", "/")
-    raw = raw.split("/")[-1]
-    if raw.lower().endswith(".mm"):
-        stem = raw[:-3]
-    else:
-        stem = raw
-        raw = stem + ".mm"
-    if not stem or not FILE_NAME_RE.match(stem) or ".." in raw:
-        raise ApiError(400, "invalid_filename", "文件名不合法（仅字母数字._-，且为 .mm）")
-    return raw
+    while raw.startswith("/"):
+        raw = raw[1:]
+    if not raw or raw in (".", "..") or ".." in raw.split("/"):
+        raise ApiError(400, "invalid_path", "相对路径不合法")
+    parts: list[str] = []
+    for part in raw.split("/"):
+        if part in ("", "."):
+            continue
+        if part == ".." or not PATH_SEGMENT_RE.match(part):
+            raise ApiError(400, "invalid_path", f"路径段不合法: {part}")
+        parts.append(part)
+    if not parts:
+        raise ApiError(400, "invalid_path", "相对路径不合法")
+    return "/".join(parts)
+
+
+def _resolve_user_path(user_id: str, rel: str) -> tuple[str, str]:
+    safe = _normalize_rel_path(rel)
+    root = os.path.realpath(_user_dir(user_id))
+    full = os.path.realpath(os.path.join(root, *safe.split("/")))
+    if full != root and not full.startswith(root + os.sep):
+        raise ApiError(400, "invalid_path", "路径越界")
+    return safe, full
+
+
+def _should_skip_dir(name: str) -> bool:
+    return name in SKIP_DIR_NAMES or name.startswith(".")
+
+
+def _should_skip_file(name: str) -> bool:
+    lower = name.lower()
+    if name.startswith(".") and name not in (".gitignore", ".nojekyll"):
+        # allow common dotfiles that are content; skip editor junk
+        if lower.endswith(SKIP_FILE_SUFFIXES) or name in (".DS_Store", "Thumbs.db"):
+            return True
+    return lower.endswith(SKIP_FILE_SUFFIXES)
 
 
 def list_user_files(user_id: str) -> list[dict[str, Any]]:
     root = _user_dir(user_id)
     items: list[dict[str, Any]] = []
-    for entry in sorted(os.listdir(root)):
-        if not entry.lower().endswith(".mm"):
-            continue
-        full = os.path.join(root, entry)
-        if not os.path.isfile(full):
-            continue
-        st = os.stat(full)
-        items.append(
-            {
-                "name": entry,
-                "size": st.st_size,
-                "updatedAt": int(st.st_mtime),
-            }
-        )
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not _should_skip_dir(d))
+        rel_dir = os.path.relpath(dirpath, root)
+        if rel_dir == ".":
+            rel_dir = ""
+        for filename in sorted(filenames):
+            if _should_skip_file(filename):
+                continue
+            full = os.path.join(dirpath, filename)
+            if not os.path.isfile(full):
+                continue
+            rel = filename if not rel_dir else f"{rel_dir.replace(os.sep, '/')}/{filename}"
+            st = os.stat(full)
+            items.append(
+                {
+                    "path": rel,
+                    "name": filename,
+                    "size": st.st_size,
+                    "updatedAt": int(st.st_mtime),
+                }
+            )
     return items
 
 
 def read_user_file(user_id: str, name: str) -> bytes:
-    safe = _safe_mm_name(name)
-    full = os.path.join(_user_dir(user_id), safe)
+    safe, full = _resolve_user_path(user_id, name)
     if not os.path.isfile(full):
-        raise ApiError(404, "not_found", "文件不存在")
+        raise ApiError(404, "not_found", f"文件不存在: {safe}")
     with open(full, "rb") as fh:
         return fh.read()
 
@@ -317,21 +359,21 @@ def write_user_file(user_id: str, name: str, content: bytes) -> dict[str, Any]:
         content = b""
     if len(content) > MAX_FILE_BYTES:
         raise ApiError(413, "payload_too_large", "文件过大")
-    safe = _safe_mm_name(name)
-    full = os.path.join(_user_dir(user_id), safe)
+    safe, full = _resolve_user_path(user_id, name)
+    parent = os.path.dirname(full)
+    os.makedirs(parent, exist_ok=True)
     tmp = full + ".tmp"
     with open(tmp, "wb") as fh:
         fh.write(content)
     os.replace(tmp, full)
     st = os.stat(full)
-    return {"name": safe, "size": st.st_size, "updatedAt": int(st.st_mtime)}
+    return {"path": safe, "name": os.path.basename(safe), "size": st.st_size, "updatedAt": int(st.st_mtime)}
 
 
 def delete_user_file(user_id: str, name: str) -> None:
-    safe = _safe_mm_name(name)
-    full = os.path.join(_user_dir(user_id), safe)
+    safe, full = _resolve_user_path(user_id, name)
     if not os.path.isfile(full):
-        raise ApiError(404, "not_found", "文件不存在")
+        raise ApiError(404, "not_found", f"文件不存在: {safe}")
     os.remove(full)
 
 
@@ -441,7 +483,7 @@ class AuthHandler(BaseHTTPRequestHandler):
                 user = resolve_session(self._bearer())
                 name = path_norm[len("/api/files/") :]
                 data = read_user_file(user["id"], name)
-                self._send_bytes(200, data, "application/x-freemind")
+                self._send_bytes(200, data, "application/octet-stream")
                 return
             raise ApiError(404, "not_found", "接口不存在")
         except ApiError as err:

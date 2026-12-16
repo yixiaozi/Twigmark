@@ -184,7 +184,8 @@ public final class ProductSettingsDialog extends JDialog {
 		actions.setOpaque(false);
 		final JButton login = DocearUiTheme.primaryButton(TextUtils.getText("ProductSettingsAction.account.login"));
 		final JButton logout = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.logout"));
-		final JButton syncTest = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_test"));
+		final JButton syncPush = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_push"));
+		final JButton syncPull = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_pull"));
 		login.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				doAccountLogin();
@@ -195,14 +196,20 @@ public final class ProductSettingsDialog extends JDialog {
 				doAccountLogout();
 			}
 		});
-		syncTest.addActionListener(new ActionListener() {
+		syncPush.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
-				doAccountSyncTest();
+				doAccountSyncPush();
+			}
+		});
+		syncPull.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				doAccountSyncPull();
 			}
 		});
 		actions.add(login);
 		actions.add(logout);
-		actions.add(syncTest);
+		actions.add(syncPush);
+		actions.add(syncPull);
 		c.gridx = 0;
 		c.gridy = row;
 		c.gridwidth = 3;
@@ -248,25 +255,39 @@ public final class ProductSettingsDialog extends JDialog {
 		accountStatusLabel.setText(accountStatusText());
 	}
 
-	private void doAccountSyncTest() {
+	private void doAccountSyncPush() {
 		if (!TwigmarkAuthClient.isSignedIn()) {
 			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.need_login"),
 			        getTitle(), JOptionPane.WARNING_MESSAGE);
 			return;
 		}
 		try {
-			final TwigmarkAuthClient client = new TwigmarkAuthClient();
-			final String sample = "<map version=\"freeplane 1.3.0\">\n<node TEXT=\"Twigmark sync probe\"/>\n</map>\n";
-			final byte[] bytes = sample.getBytes("UTF-8");
-			client.uploadMindMap("twigmark-sync-probe.mm", bytes);
-			final byte[] downloaded = client.downloadMindMap("twigmark-sync-probe.mm");
-			final String list = client.listFilesJson();
-			if (downloaded == null || downloaded.length == 0) {
-				throw new Exception("Download returned empty content");
-			}
+			TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+			final File root = MindMapDataRootResolver.getWorkingDirectory();
+			final int count = new TwigmarkAuthClient().pushTree(root);
 			JOptionPane.showMessageDialog(this,
-			        TextUtils.format("ProductSettingsAction.account.sync_ok",
-			                Integer.valueOf(downloaded.length), list),
+			        TextUtils.format("ProductSettingsAction.account.sync_push_ok", Integer.valueOf(count),
+			                root.getAbsolutePath()),
+			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
+		}
+		catch (Exception ex) {
+			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
+		}
+	}
+
+	private void doAccountSyncPull() {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.need_login"),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		try {
+			TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+			final File root = MindMapDataRootResolver.getWorkingDirectory();
+			final int count = new TwigmarkAuthClient().pullTree(root);
+			JOptionPane.showMessageDialog(this,
+			        TextUtils.format("ProductSettingsAction.account.sync_pull_ok", Integer.valueOf(count),
+			                root.getAbsolutePath()),
 			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
 		}
 		catch (Exception ex) {
