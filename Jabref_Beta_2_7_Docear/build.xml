@@ -193,7 +193,7 @@
 	<!-- Compiles project excluding tests -->
 	<target name="compile" depends="generate">
 		<mkdir dir="${build.classes}" />
-		<javac debug="on" deprecation="on" destdir="${build.classes}" encoding="UTF8"
+		<javac debug="on" deprecation="on" destdir="${build.classes}" encoding="ISO-8859-1"
 		   source="1.8" target="1.8">
 			<src path="${java.dir}" />
 			<exclude name="tests/**" />

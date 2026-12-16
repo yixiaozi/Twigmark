@@ -37,6 +37,7 @@ desktop.ini
 folderhighlight-*.ico
 **/.project
 /install
+server/auth/data/
 
 # Ant auto-bumps these on every build (local only; seeds are *.template)
 docear_plugin_core/resources/build.number

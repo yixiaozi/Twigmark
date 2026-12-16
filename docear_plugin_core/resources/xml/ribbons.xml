@@ -13,6 +13,7 @@
 				<ribbon_action action="QuickCommandAction" priority="top" accelerator="shift SPACE" />
 				<ribbon_action action="MapSwitcherAction" priority="top" accelerator="alt SPACE" />
 				<ribbon_action action="CalendarViewportAction" priority="top" accelerator="control shift D" />
+				<ribbon_action action="ProductSettingsAction" priority="top" />
 				<ribbon_contributor name="nodePrivacyActionContributor" />
 			</ribbon_band>
 		</ribbon_task>

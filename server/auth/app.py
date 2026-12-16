@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Twigmark account auth API — SQLite user store + session tokens + file sync.
+
+Endpoints:
+  POST /api/auth/register  {username, email, password}
+  POST /api/auth/login     {username|email, password}  → {token, user}
+  GET  /api/auth/me        Authorization: Bearer <token>
+  POST /api/auth/logout    Authorization: Bearer <token>
+  GET  /api/files          list mind maps for the signed-in user
+  GET  /api/files/<name>   download .mm (server is authoritative)
+  PUT  /api/files/<name>   upload/replace .mm bytes
+  DELETE /api/files/<name> delete remote .mm
+  GET  /health
+
+Mind-map bodies are stored as real files under FILES_ROOT/<user_id>/ (not in SQLite).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Optional
+from urllib.parse import unquote, urlparse
+
+HOST = os.environ.get("TWIGMARK_AUTH_HOST", "127.0.0.1")
+PORT = int(os.environ.get("TWIGMARK_AUTH_PORT", "7730"))
+DB_PATH = os.environ.get(
+    "TWIGMARK_AUTH_DB",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "users.db"),
+)
+FILES_ROOT = os.environ.get(
+    "TWIGMARK_AUTH_FILES",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "files"),
+)
+CORS_ORIGINS = [
+    o.strip()
+    for o in os.environ.get(
+        "TWIGMARK_AUTH_CORS",
+        "https://twigmark.com,https://www.twigmark.com,http://127.0.0.1:8765,http://localhost:8765",
+    ).split(",")
+    if o.strip()
+]
+TOKEN_TTL_SECONDS = int(os.environ.get("TWIGMARK_AUTH_TOKEN_TTL", str(60 * 60 * 24 * 30)))
+PBKDF2_ITERATIONS = int(os.environ.get("TWIGMARK_AUTH_PBKDF2_ITERS", "210000"))
+MAX_FILE_BYTES = int(os.environ.get("TWIGMARK_AUTH_MAX_FILE_BYTES", str(20 * 1024 * 1024)))
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+FILE_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
+
+_DB_LOCK = threading.RLock()
+
+
+def _utc_now() -> int:
+    return int(time.time())
+
+
+def _ensure_db() -> None:
+    parent = os.path.dirname(DB_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    os.makedirs(FILES_ROOT, exist_ok=True)
+    with _DB_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users(id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _hash_password(password: str, salt_hex: Optional[str] = None) -> tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS
+    )
+    return salt.hex(), digest.hex()
+
+
+def _verify_password(password: str, salt_hex: str, expected_hash: str) -> bool:
+    _, actual = _hash_password(password, salt_hex)
+    return hmac.compare_digest(actual, expected_hash)
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _new_token() -> str:
+    return "tm_" + secrets.token_hex(24)
+
+
+def _user_public(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "email": row["email"],
+        "createdAt": row["created_at"],
+    }
+
+
+def register_user(username: str, email: str, password: str) -> dict[str, Any]:
+    username = (username or "").strip()
+    email = (email or "").strip().lower()
+    password = password or ""
+
+    if not USERNAME_RE.match(username):
+        raise ApiError(400, "invalid_username", "用户名需为 3–32 位字母、数字或下划线")
+    if not EMAIL_RE.match(email):
+        raise ApiError(400, "invalid_email", "邮箱格式不正确")
+    if len(password) < 8:
+        raise ApiError(400, "weak_password", "密码至少 8 位")
+    if len(password) > 128:
+        raise ApiError(400, "weak_password", "密码过长")
+
+    salt, pwd_hash = _hash_password(password)
+    user_id = secrets.token_hex(16)
+    now = _utc_now()
+
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO users (id, username, email, password_salt, password_hash, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (user_id, username, email, salt, pwd_hash, now),
+                )
+                conn.commit()
+            except sqlite3.IntegrityError as exc:
+                msg = str(exc).lower()
+                if "username" in msg:
+                    raise ApiError(409, "username_taken", "用户名已被占用") from exc
+                if "email" in msg:
+                    raise ApiError(409, "email_taken", "邮箱已被注册") from exc
+                raise ApiError(409, "conflict", "用户名或邮箱已存在") from exc
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        finally:
+            conn.close()
+    return _user_public(row)
+
+
+def login_user(identifier: str, password: str) -> dict[str, Any]:
+    identifier = (identifier or "").strip()
+    password = password or ""
+    if not identifier or not password:
+        raise ApiError(400, "missing_fields", "请填写账号和密码")
+
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            if "@" in identifier:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE email = ? COLLATE NOCASE",
+                    (identifier.lower(),),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+                    (identifier,),
+                ).fetchone()
+            if row is None or not _verify_password(
+                password, row["password_salt"], row["password_hash"]
+            ):
+                raise ApiError(401, "invalid_credentials", "用户名/邮箱或密码不正确")
+
+            token = _new_token()
+            now = _utc_now()
+            conn.execute(
+                """
+                INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (_hash_token(token), row["id"], now, now + TOKEN_TTL_SECONDS),
+            )
+            conn.commit()
+            user = _user_public(row)
+        finally:
+            conn.close()
+
+    return {
+        "token": token,
+        "expiresIn": TOKEN_TTL_SECONDS,
+        "user": user,
+    }
+
+
+def resolve_session(token: str) -> dict[str, Any]:
+    if not token or not token.startswith("tm_"):
+        raise ApiError(401, "unauthorized", "未登录或令牌无效")
+    token_hash = _hash_token(token)
+    now = _utc_now()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT u.* FROM sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.expires_at > ?
+                """,
+                (token_hash, now),
+            ).fetchone()
+            if row is None:
+                raise ApiError(401, "unauthorized", "未登录或令牌已过期")
+            return _user_public(row)
+        finally:
+            conn.close()
+
+
+def logout_session(token: str) -> None:
+    if not token:
+        return
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            conn.execute(
+                "DELETE FROM sessions WHERE token_hash = ?", (_hash_token(token),)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def _user_dir(user_id: str) -> str:
+    path = os.path.join(FILES_ROOT, user_id)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _safe_mm_name(name: str) -> str:
+    raw = unquote(name or "").strip().replace("\\", "/")
+    raw = raw.split("/")[-1]
+    if raw.lower().endswith(".mm"):
+        stem = raw[:-3]
+    else:
+        stem = raw
+        raw = stem + ".mm"
+    if not stem or not FILE_NAME_RE.match(stem) or ".." in raw:
+        raise ApiError(400, "invalid_filename", "文件名不合法（仅字母数字._-，且为 .mm）")
+    return raw
+
+
+def list_user_files(user_id: str) -> list[dict[str, Any]]:
+    root = _user_dir(user_id)
+    items: list[dict[str, Any]] = []
+    for entry in sorted(os.listdir(root)):
+        if not entry.lower().endswith(".mm"):
+            continue
+        full = os.path.join(root, entry)
+        if not os.path.isfile(full):
+            continue
+        st = os.stat(full)
+        items.append(
+            {
+                "name": entry,
+                "size": st.st_size,
+                "updatedAt": int(st.st_mtime),
+            }
+        )
+    return items
+
+
+def read_user_file(user_id: str, name: str) -> bytes:
+    safe = _safe_mm_name(name)
+    full = os.path.join(_user_dir(user_id), safe)
+    if not os.path.isfile(full):
+        raise ApiError(404, "not_found", "文件不存在")
+    with open(full, "rb") as fh:
+        return fh.read()
+
+
+def write_user_file(user_id: str, name: str, content: bytes) -> dict[str, Any]:
+    if content is None:
+        content = b""
+    if len(content) > MAX_FILE_BYTES:
+        raise ApiError(413, "payload_too_large", "文件过大")
+    safe = _safe_mm_name(name)
+    full = os.path.join(_user_dir(user_id), safe)
+    tmp = full + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(content)
+    os.replace(tmp, full)
+    st = os.stat(full)
+    return {"name": safe, "size": st.st_size, "updatedAt": int(st.st_mtime)}
+
+
+def delete_user_file(user_id: str, name: str) -> None:
+    safe = _safe_mm_name(name)
+    full = os.path.join(_user_dir(user_id), safe)
+    if not os.path.isfile(full):
+        raise ApiError(404, "not_found", "文件不存在")
+    os.remove(full)
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+class AuthHandler(BaseHTTPRequestHandler):
+    server_version = "TwigmarkAuth/1.0"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        sys_stderr = __import__("sys").stderr
+        sys_stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def _origin_allowed(self) -> Optional[str]:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return None
+        if origin in CORS_ORIGINS or "*" in CORS_ORIGINS:
+            return origin
+        return None
+
+    def _set_cors(self) -> None:
+        origin = self._origin_allowed()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Max-Age", "86400")
+
+    def _read_body(self, max_bytes: int) -> bytes:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0:
+            return b""
+        if length > max_bytes:
+            raise ApiError(413, "payload_too_large", "请求体过大")
+        return self.rfile.read(length)
+
+    def _read_json(self) -> dict[str, Any]:
+        raw = self._read_body(1_000_000)
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ApiError(400, "invalid_json", "JSON 无效") from exc
+        if not isinstance(data, dict):
+            raise ApiError(400, "invalid_json", "请求体须为 JSON 对象")
+        return data
+
+    def _bearer(self) -> str:
+        auth = self.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def _send(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._set_cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self._set_cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_error(self, err: ApiError) -> None:
+        self._send(
+            err.status,
+            {"ok": False, "error": err.code, "message": err.message},
+        )
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        self._set_cors()
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        try:
+            path = urlparse(self.path).path
+            path_norm = path.rstrip("/") or "/"
+            if path_norm == "/health":
+                self._send(200, {"ok": True, "service": "twigmark-auth"})
+                return
+            if path_norm == "/api/auth/me":
+                user = resolve_session(self._bearer())
+                self._send(200, {"ok": True, "user": user})
+                return
+            if path_norm == "/api/files":
+                user = resolve_session(self._bearer())
+                files = list_user_files(user["id"])
+                self._send(200, {"ok": True, "files": files})
+                return
+            if path_norm.startswith("/api/files/"):
+                user = resolve_session(self._bearer())
+                name = path_norm[len("/api/files/") :]
+                data = read_user_file(user["id"], name)
+                self._send_bytes(200, data, "application/x-freemind")
+                return
+            raise ApiError(404, "not_found", "接口不存在")
+        except ApiError as err:
+            self._send_error(err)
+        except Exception as exc:  # noqa: BLE001
+            self._send_error(ApiError(500, "server_error", str(exc)))
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            path = urlparse(self.path).path.rstrip("/") or "/"
+            data = self._read_json()
+            if path == "/api/auth/register":
+                user = register_user(
+                    str(data.get("username", "")),
+                    str(data.get("email", "")),
+                    str(data.get("password", "")),
+                )
+                self._send(201, {"ok": True, "user": user})
+                return
+            if path == "/api/auth/login":
+                identifier = data.get("username") or data.get("email") or data.get("login") or ""
+                result = login_user(str(identifier), str(data.get("password", "")))
+                self._send(200, {"ok": True, **result})
+                return
+            if path == "/api/auth/logout":
+                logout_session(self._bearer())
+                self._send(200, {"ok": True})
+                return
+            raise ApiError(404, "not_found", "接口不存在")
+        except ApiError as err:
+            self._send_error(err)
+        except Exception as exc:  # noqa: BLE001
+            self._send_error(ApiError(500, "server_error", str(exc)))
+
+    def do_PUT(self) -> None:  # noqa: N802
+        try:
+            path = urlparse(self.path).path
+            path_norm = path.rstrip("/") or "/"
+            if not path_norm.startswith("/api/files/"):
+                raise ApiError(404, "not_found", "接口不存在")
+            user = resolve_session(self._bearer())
+            name = path_norm[len("/api/files/") :]
+            content = self._read_body(MAX_FILE_BYTES)
+            meta = write_user_file(user["id"], name, content)
+            self._send(200, {"ok": True, "file": meta})
+        except ApiError as err:
+            self._send_error(err)
+        except Exception as exc:  # noqa: BLE001
+            self._send_error(ApiError(500, "server_error", str(exc)))
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        try:
+            path = urlparse(self.path).path
+            path_norm = path.rstrip("/") or "/"
+            if not path_norm.startswith("/api/files/"):
+                raise ApiError(404, "not_found", "接口不存在")
+            user = resolve_session(self._bearer())
+            name = path_norm[len("/api/files/") :]
+            delete_user_file(user["id"], name)
+            self._send(200, {"ok": True})
+        except ApiError as err:
+            self._send_error(err)
+        except Exception as exc:  # noqa: BLE001
+            self._send_error(ApiError(500, "server_error", str(exc)))
+
+
+def main() -> None:
+    _ensure_db()
+    server = ThreadingHTTPServer((HOST, PORT), AuthHandler)
+    print(
+        f"Twigmark auth listening on http://{HOST}:{PORT} (db={DB_PATH}, files={FILES_ROOT})",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down", flush=True)
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
