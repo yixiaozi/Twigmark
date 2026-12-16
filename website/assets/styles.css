@@ -685,3 +685,68 @@ kbd {
     opacity: 1;
   }
 }
+
+.auth-card {
+  max-width: 28rem;
+  margin: 0 0 3rem;
+  padding: 1.5rem 1.4rem 1.35rem;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: rgba(7, 22, 32, 0.72);
+  backdrop-filter: blur(10px);
+}
+
+.auth-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.auth-form label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.auth-form input {
+  width: 100%;
+  min-height: 2.7rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid rgba(94, 240, 208, 0.28);
+  background: rgba(4, 12, 18, 0.85);
+  color: var(--ink);
+  font: inherit;
+}
+
+.auth-form input:focus {
+  outline: 2px solid rgba(62, 224, 196, 0.45);
+  outline-offset: 1px;
+}
+
+.auth-status {
+  min-height: 1.4em;
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
+.auth-status.is-ok {
+  color: var(--teal);
+}
+
+.auth-status.is-error {
+  color: #ff8f8f;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

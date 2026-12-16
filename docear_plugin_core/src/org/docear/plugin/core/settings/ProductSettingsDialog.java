@@ -30,6 +30,7 @@ import javax.swing.border.EmptyBorder;
 
 import javax.swing.JTextArea;
 
+import org.docear.plugin.core.auth.TwigmarkAuthClient;
 import org.docear.plugin.core.eagle.EagleConfig;
 import org.docear.plugin.core.eagle.EagleItemIndex;
 import org.freeplane.core.resources.ResourceController;
@@ -78,6 +79,10 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JTextField financeMapField = new JTextField(36);
 	private final JTextField inboxDirField = new JTextField(36);
 	private final JTextField inboxFileField = new JTextField(16);
+	private final JTextField accountApiBaseField = new JTextField(28);
+	private final JTextField accountUserField = new JTextField(20);
+	private final JPasswordField accountPasswordField = new JPasswordField(20);
+	private final JLabel accountStatusLabel = DocearUiTheme.mutedLabel(" ");
 	private boolean saved;
 
 	private ProductSettingsDialog(final Frame owner, final boolean firstRun) {
@@ -98,6 +103,7 @@ public final class ProductSettingsDialog extends JDialog {
 		final JTabbedPane tabs = new JTabbedPane();
 		tabs.setFont(DocearUiTheme.font(12f, java.awt.Font.BOLD));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.working_dir"), buildWorkingDirTab());
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.account"), buildAccountTab());
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.mcp"), buildMcpTab());
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.git"), buildGitTab());
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.finance"), buildFinanceTab());
@@ -140,6 +146,161 @@ public final class ProductSettingsDialog extends JDialog {
 		final ProductSettingsDialog dialog = new ProductSettingsDialog(frame, firstRun);
 		dialog.setVisible(true);
 		return dialog.saved;
+	}
+
+	private JPanel buildAccountTab() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		int row = 0;
+
+		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.api_base"));
+		c.gridx = 1;
+		c.gridy = row;
+		c.weightx = 1;
+		panel.add(accountApiBaseField, c);
+		row++;
+
+		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.username"));
+		c.gridx = 1;
+		c.gridy = row;
+		panel.add(accountUserField, c);
+		row++;
+
+		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.password"));
+		c.gridx = 1;
+		c.gridy = row;
+		panel.add(accountPasswordField, c);
+		row++;
+
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		c.weightx = 1;
+		accountStatusLabel.setText(accountStatusText());
+		panel.add(accountStatusLabel, c);
+		row++;
+
+		final JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+		actions.setOpaque(false);
+		final JButton login = DocearUiTheme.primaryButton(TextUtils.getText("ProductSettingsAction.account.login"));
+		final JButton logout = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.logout"));
+		final JButton syncPush = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_push"));
+		final JButton syncPull = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_pull"));
+		login.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				doAccountLogin();
+			}
+		});
+		logout.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				doAccountLogout();
+			}
+		});
+		syncPush.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				doAccountSyncPush();
+			}
+		});
+		syncPull.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				doAccountSyncPull();
+			}
+		});
+		actions.add(login);
+		actions.add(logout);
+		actions.add(syncPush);
+		actions.add(syncPull);
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		panel.add(actions, c);
+		row++;
+
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.account.hint")), c);
+		return panel;
+	}
+
+	private void doAccountLogin() {
+		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+		final String user = accountUserField.getText() == null ? "" : accountUserField.getText().trim();
+		final String password = passwordValue(accountPasswordField);
+		if (user.length() == 0 || password.length() == 0) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.need_credentials"),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		try {
+			final TwigmarkAuthClient.AuthResult result = new TwigmarkAuthClient().login(user, password);
+			accountPasswordField.setText("");
+			accountStatusLabel.setText(accountStatusText());
+			JOptionPane.showMessageDialog(this,
+			        TextUtils.format("ProductSettingsAction.account.login_ok", result.username), getTitle(),
+			        JOptionPane.INFORMATION_MESSAGE);
+		}
+		catch (Exception ex) {
+			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
+		}
+	}
+
+	private void doAccountLogout() {
+		try {
+			new TwigmarkAuthClient().logout();
+		}
+		catch (Exception ex) {
+			TwigmarkAuthClient.clearSession();
+		}
+		accountStatusLabel.setText(accountStatusText());
+	}
+
+	private void doAccountSyncPush() {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.need_login"),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		try {
+			TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+			final File root = MindMapDataRootResolver.getWorkingDirectory();
+			final int count = new TwigmarkAuthClient().pushTree(root);
+			JOptionPane.showMessageDialog(this,
+			        TextUtils.format("ProductSettingsAction.account.sync_push_ok", Integer.valueOf(count),
+			                root.getAbsolutePath()),
+			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
+		}
+		catch (Exception ex) {
+			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
+		}
+	}
+
+	private void doAccountSyncPull() {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.need_login"),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		try {
+			TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+			final File root = MindMapDataRootResolver.getWorkingDirectory();
+			final int count = new TwigmarkAuthClient().pullTree(root);
+			JOptionPane.showMessageDialog(this,
+			        TextUtils.format("ProductSettingsAction.account.sync_pull_ok", Integer.valueOf(count),
+			                root.getAbsolutePath()),
+			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
+		}
+		catch (Exception ex) {
+			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
+		}
+	}
+
+	private static String accountStatusText() {
+		if (TwigmarkAuthClient.isSignedIn()) {
+			return TextUtils.format("ProductSettingsAction.account.status_signed_in",
+			        TwigmarkAuthClient.currentUsername());
+		}
+		return TextUtils.getText("ProductSettingsAction.account.status_signed_out");
 	}
 
 	private JPanel buildWorkingDirTab() {
@@ -537,6 +698,9 @@ public final class ProductSettingsDialog extends JDialog {
 		financeMapField.setText(rc.getProperty(FinanceLedgerService.PROP_MAP_PATH, FinanceLedgerService.DEFAULT_FILENAME));
 		inboxDirField.setText(rc.getProperty(PROP_INBOX_DIRECTORY, ""));
 		inboxFileField.setText(rc.getProperty(PROP_INBOX_FILENAME, "\u6536\u4ef6\u7bb1.mm"));
+		accountApiBaseField.setText(rc.getProperty(TwigmarkAuthClient.PROP_API_BASE, TwigmarkAuthClient.DEFAULT_API_BASE));
+		accountUserField.setText(TwigmarkAuthClient.currentUsername());
+		accountStatusLabel.setText(accountStatusText());
 	}
 
 	private void suggestConfigIfBlank() {
@@ -608,6 +772,7 @@ public final class ProductSettingsDialog extends JDialog {
 		rc.setProperty(PROP_INBOX_FILENAME,
 		        inboxFileField.getText() == null || inboxFileField.getText().trim().length() == 0
 		                ? "\u6536\u4ef6\u7bb1.mm" : inboxFileField.getText().trim());
+		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
 
 		applyEagleFieldsToConfig();
 		try {

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>注册 — Twigmark</title>
+    <meta name="description" content="注册 Twigmark 账号，用于桌面端登录与服务器文件同步。" />
+    <meta name="theme-color" content="#07131c" />
+    <link rel="icon" href="./assets/twigmark.png" type="image/png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./assets/styles.css" />
+  </head>
+  <body class="page">
+    <div class="atmosphere atmosphere-soft" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+    </div>
+
+    <header class="top">
+      <a class="brand-lockup" href="./">
+        <img src="./assets/twigmark.png" width="40" height="40" alt="" />
+        <span>Twigmark</span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="./features.html">功能</a>
+        <a href="./about.html">介绍</a>
+        <a href="./changelog.html">更新</a>
+        <a class="is-active" href="./register.html">注册</a>
+        <a href="https://github.com/yixiaozi/Twigmark" rel="noopener">源码</a>
+      </nav>
+    </header>
+
+    <main class="page-main">
+      <header class="page-hero">
+        <p class="eyebrow">Account</p>
+        <h1>注册账号</h1>
+        <p class="page-lede">
+          创建账号后，可在桌面端登录，并将导图同步到服务器（服务器保存最终版本）。
+        </p>
+      </header>
+
+      <section class="auth-card" aria-labelledby="register-title">
+        <h2 id="register-title" class="visually-hidden">注册表单</h2>
+        <form id="register-form" class="auth-form" novalidate>
+          <label>
+            <span>用户名</span>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              required
+              minlength="3"
+              maxlength="32"
+              pattern="[A-Za-z0-9_]{3,32}"
+              placeholder="字母、数字或下划线"
+            />
+          </label>
+          <label>
+            <span>邮箱</span>
+            <input
+              id="email"
+              name="email"
+              type="email"
+              autocomplete="email"
+              required
+              placeholder="you@example.com"
+            />
+          </label>
+          <label>
+            <span>密码</span>
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="new-password"
+              required
+              minlength="8"
+              maxlength="128"
+              placeholder="至少 8 位"
+            />
+          </label>
+          <button class="btn btn-primary" type="submit" id="register-submit">创建账号</button>
+          <p id="register-status" class="auth-status" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+    </main>
+
+    <footer>
+      <div class="footer-brand">
+        <img src="./assets/twigmark.png" width="28" height="28" alt="" />
+        <strong>Twigmark</strong>
+      </div>
+      <p class="footnote">账号数据保存在 twigmark.com 服务端</p>
+    </footer>
+
+    <script src="./assets/register.js" defer></script>
+  </body>
+</html>

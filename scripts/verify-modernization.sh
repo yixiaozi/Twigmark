@@ -84,7 +84,9 @@ else
   bad "DocearUiTheme missing dark/density modernization hooks"
 fi
 
-if search_quiet 'standardbackgroundcolor[[:space:]]*=[[:space:]]*#f2f4f7' \
+# Must match DocearUiTheme.CANVAS (#F7F8FA) and freeplane.properties default.
+# Older token #f2f4f7 is migrated away at runtime in FrameController.
+if search_quiet 'standardbackgroundcolor[[:space:]]*=[[:space:]]*#f7f8fa' \
     freeplane/viewer-resources/freeplane.properties; then
   ok "map canvas default uses modern canvas color"
 else
