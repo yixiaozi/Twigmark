@@ -86,18 +86,13 @@ function Start-DocearFromInstallDir {
         return $true
     }
 
-    $batLauncher = Join-Path $InstallDir "docear-javafx.bat"
-    if (Test-Path $batLauncher) {
-        Write-Output "Launching Docear from $batLauncher ..."
-        Start-Process -FilePath $batLauncher -WorkingDirectory $InstallDir
-        return $true
-    }
-
-    $batLauncher = Join-Path $InstallDir "docear.bat"
-    if (Test-Path $batLauncher) {
-        Write-Output "Launching Docear from $batLauncher ..."
-        Start-Process -FilePath $batLauncher -WorkingDirectory $InstallDir
-        return $true
+    foreach ($batName in @("twigmark-javafx.bat", "docear-javafx.bat", "twigmark.bat", "docear.bat")) {
+        $batLauncher = Join-Path $InstallDir $batName
+        if (Test-Path $batLauncher) {
+            Write-Output "Launching from $batLauncher ..."
+            Start-Process -FilePath $batLauncher -WorkingDirectory $InstallDir
+            return $true
+        }
     }
 
     $launcherPath = Join-Path $InstallDir "twigmark.exe"
@@ -161,7 +156,10 @@ function Assert-RelationshipGraphPluginLayout {
     }
 
     $workspacePlugin = Join-Path $PluginsRoot "org.freeplane.plugin.workspace"
-    $corePlugin = Join-Path $PluginsRoot "org.docear.plugin.core"
+    $corePlugin = Join-Path $PluginsRoot "org.twigmark.plugin.core"
+    if (!(Test-Path $corePlugin)) {
+        $corePlugin = Join-Path $PluginsRoot "org.docear.plugin.core"
+    }
     $workspaceManifest = Join-Path $workspacePlugin "META-INF\MANIFEST.MF"
     $workspaceJar = Join-Path $workspacePlugin "lib\plugin.jar"
     $coreJar = Join-Path $corePlugin "lib\plugin.jar"
@@ -287,10 +285,13 @@ Calendar hub check ($Context) FAILED:
 "@
     }
 
-    $coreJar = Join-Path $InstallDir "plugins\org.docear.plugin.core\lib\plugin.jar"
+    $coreJar = Join-Path $InstallDir "plugins\org.twigmark.plugin.core\lib\plugin.jar"
+    if (!(Test-Path $coreJar)) {
+        $coreJar = Join-Path $InstallDir "plugins\org.docear.plugin.core\lib\plugin.jar"
+    }
     if (!(Test-Path $coreJar)) {
         $foundCore = Get-ChildItem -Path (Join-Path $InstallDir "plugins") -Recurse -Filter "plugin.jar" -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'org\.docear\.plugin\.core' } |
+            Where-Object { $_.FullName -match 'org\.(twigmark|docear)\.plugin\.core' } |
             Select-Object -First 1
         if ($null -ne $foundCore) {
             $coreJar = $foundCore.FullName
@@ -329,7 +330,10 @@ function Assert-MapTagFilterLayout {
     }
 
     $workspaceJar = Join-Path $PluginsRoot "org.freeplane.plugin.workspace\lib\plugin.jar"
-    $coreJar = Join-Path $PluginsRoot "org.docear.plugin.core\lib\plugin.jar"
+    $coreJar = Join-Path $PluginsRoot "org.twigmark.plugin.core\lib\plugin.jar"
+    if (!(Test-Path $coreJar)) {
+        $coreJar = Join-Path $PluginsRoot "org.docear.plugin.core\lib\plugin.jar"
+    }
     $workspaceManifest = Join-Path $PluginsRoot "org.freeplane.plugin.workspace\META-INF\MANIFEST.MF"
 
     if (!(Test-Path $workspaceJar)) {

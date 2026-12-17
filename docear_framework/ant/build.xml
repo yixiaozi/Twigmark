@@ -1,5 +1,6 @@
 <project name="docear" default="docear-dist" basedir="..">
-	<!-- Keep Docear for launcher/script filenames (docear.exe/.bat) and zip naming.
+	<!-- ApplicationName stays Docear so the version string and zip prefix stay stable.
+	     Shipped Windows launchers and plugin folders are twigmark.* / org.twigmark.plugin.*.
 	     Product display name Twigmark is set in freeplane.properties / DocearController.
 	     Mac .app bundle uses MacAppName=Twigmark. -->
 	<property name="ApplicationName" value="Docear" />
@@ -72,8 +73,12 @@
 
 	<target name="makePlugin">
 		<ant antfile="ant/build.xml" target="${anttarget}" dir="${workspace}/${plugindir}" inheritall="false" />
-		<mkdir dir="${build}/${targetdir}/${pluginname}" />
-		<copy todir="${build}/${targetdir}/${pluginname}">
+		<!-- pluginoutdir renames the shipped folder. Bundle-SymbolicName stays pluginname. -->
+		<condition property="resolved.pluginoutdir" value="${pluginoutdir}" else="${pluginname}">
+			<isset property="pluginoutdir"/>
+		</condition>
+		<mkdir dir="${build}/${targetdir}/${resolved.pluginoutdir}" />
+		<copy todir="${build}/${targetdir}/${resolved.pluginoutdir}">
 			<fileset dir="${workspace}/${plugindir}/dist/${pluginname}" />
 		</copy>
 	</target>
@@ -289,6 +294,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_core"/>
 			<param name="pluginname" value="org.docear.plugin.core"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.core"/>
 		</antcall>
 	</target>
 
@@ -298,6 +304,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_services"/>
 			<param name="pluginname" value="org.docear.plugin.services"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.services"/>
 		</antcall>
 	</target>
 
@@ -307,6 +314,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_pdfutilities"/>
 			<param name="pluginname" value="org.docear.plugin.pdfutilities"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.pdfutilities"/>
 		</antcall>
 	</target>
 
@@ -316,6 +324,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_bibtex"/>
 			<param name="pluginname" value="org.docear.plugin.bibtex"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.bibtex"/>
 		</antcall>
 	</target>
 
@@ -326,6 +335,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_dragbase"/>
 			<param name="pluginname" value="org.docear.plugin.dragbase"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.dragbase"/>
 		</antcall>
 	</target>
 -->
@@ -336,6 +346,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_ai"/>
 			<param name="pluginname" value="org.docear.plugin.ai"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.ai"/>
 		</antcall>
 	</target>
 
@@ -345,6 +356,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_mcp"/>
 			<param name="pluginname" value="org.docear.plugin.mcp"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.mcp"/>
 		</antcall>
 	</target>
 
@@ -354,6 +366,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_drawio"/>
 			<param name="pluginname" value="org.docear.plugin.drawio"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.drawio"/>
 		</antcall>
 	</target>
 
@@ -363,6 +376,7 @@
 			<param name="targetdir" value="plugins"/>
 			<param name="plugindir" value="docear_plugin_mermaid"/>
 			<param name="pluginname" value="org.docear.plugin.mermaid"/>
+			<param name="pluginoutdir" value="org.twigmark.plugin.mermaid"/>
 		</antcall>
 	</target>
 
@@ -419,11 +433,18 @@
 			<fileset file="${framework.jar}" />
 			<fileset file="${freeplanelauncher.jar}" />
 			<!--<fileset file="windows-icons/freeplaneIcons.dll" /-->
-			<fileset dir="docear_launch4j" includes="*.exe" />
+			<fileset dir="docear_launch4j" includes="twigmark.exe" />
 			<fileset dir="docear_launch4j" includes="*.ini" />
-			<fileset dir="${script}" includes="docear.bat" />
-			<fileset dir="${script}" includes="docear-javafx.bat" />
 		</copy>
+		<copy file="${script}/docear.bat" tofile="${build}/twigmark.bat" />
+		<copy file="${script}/docear-javafx.bat" tofile="${build}/twigmark-javafx.bat" />
+		<copy file="${script}/twigmark.png" tofile="${build}/twigmark.png" failonerror="false" />
+		<copy file="docear_launch4j/docearConsole.exe" tofile="${build}/twigmarkConsole.exe" failonerror="false" />
+		<delete file="${build}/docear.bat" />
+		<delete file="${build}/docear-javafx.bat" />
+		<delete file="${build}/docear.exe" />
+		<delete file="${build}/docearConsole.exe" />
+		<delete file="${build}/docear.png" />
 		<chmod file="${build}/${ApplicationNameToLowerCase}.sh" perm="ugo+rx" />
 	</target>
 

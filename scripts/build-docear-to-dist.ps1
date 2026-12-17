@@ -282,7 +282,7 @@ if ((Test-Path -LiteralPath $targetLauncher) -and ($installDir -ne $TargetDir)) 
         Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
         Write-Host "Replaced $dirName"
     }
-    foreach ($name in @("framework.jar", "freeplanelauncher.jar", "docear.exe", "docearConsole.exe", "twigmark.exe", "docear.bat", "docear-javafx.bat", "docear.png", "license.txt", "init.xargs", "props.xargs")) {
+    foreach ($name in @("framework.jar", "freeplanelauncher.jar", "twigmark.exe", "twigmarkConsole.exe", "twigmark.bat", "twigmark-javafx.bat", "twigmark.png", "license.txt", "init.xargs", "props.xargs")) {
         $srcFile = Join-Path $installDir $name
         if (Test-Path -LiteralPath $srcFile) {
             Copy-Item -LiteralPath $srcFile -Destination (Join-Path $TargetDir $name) -Force
@@ -334,7 +334,7 @@ if ((-not [string]::IsNullOrWhiteSpace($dailyInstall)) -and (Test-Path $dailyIns
             Write-Host "Updated plugins"
         }
         # Keep root launchers / framework jars in sync with the new package.
-        foreach ($name in @("framework.jar", "freeplanelauncher.jar", "docear.exe", "docearConsole.exe", "twigmark.exe", "docear.bat", "docear-javafx.bat")) {
+        foreach ($name in @("framework.jar", "freeplanelauncher.jar", "twigmark.exe", "twigmarkConsole.exe", "twigmark.bat", "twigmark-javafx.bat", "twigmark.png")) {
             $src = Join-Path $installDir $name
             if (Test-Path $src) {
                 Copy-Item -Path $src -Destination (Join-Path $dailyInstall $name) -Force
@@ -372,13 +372,46 @@ if ($flatInstall) {
     $launchDir = $TargetDir
 }
 
+function Remove-LegacyDocearNames([string] $Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir) -or -not (Test-Path -LiteralPath $Dir)) {
+        return
+    }
+    if (Test-Path -LiteralPath (Join-Path $Dir "twigmark.exe")) {
+        foreach ($name in @("docear.exe", "docearConsole.exe", "docear.bat", "docear-javafx.bat", "docear.png", "docear_windows.zip", "docear_windows.zip.MD5")) {
+            $path = Join-Path $Dir $name
+            if (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                Write-Host "Removed legacy file $path"
+            }
+        }
+    }
+    $plugins = Join-Path $Dir "plugins"
+    $newCore = Join-Path $plugins "org.twigmark.plugin.core"
+    if ((Test-Path -LiteralPath $plugins) -and (Test-Path -LiteralPath $newCore)) {
+        Get-ChildItem -LiteralPath $plugins -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "org.docear.plugin.*" } |
+            ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                Write-Host "Removed legacy plugin $($_.Name)"
+            }
+    }
+}
+
+Remove-LegacyDocearNames $installDir
+if ($launchDir -ne $installDir) {
+    Remove-LegacyDocearNames $launchDir
+}
+
 Write-Step "Verify installed layout"
 $installPlugins = Join-Path $installDir "plugins"
 Assert-RelationshipGraphPluginLayout -PluginsRoot $installPlugins -Context "installed $installPlugins"
 Assert-CalendarHubLayout -InstallDir $installDir -Context "installed $installDir"
 Assert-MapTagFilterLayout -PluginsRoot $installPlugins -Context "installed $installPlugins"
 
-$drawioPlugin = Join-Path $installPlugins "org.docear.plugin.drawio"
+$drawioPlugin = Join-Path $installPlugins "org.twigmark.plugin.drawio"
+if (!(Test-Path $drawioPlugin)) {
+    $drawioPlugin = Join-Path $installPlugins "org.docear.plugin.drawio"
+}
 if (!(Test-Path $drawioPlugin)) {
     throw "Draw.io plugin missing from install: $drawioPlugin"
 }
@@ -415,7 +448,7 @@ Write-Host "  Install:  $installDir"
 Write-Host "  Launch:   $launchDir"
 Write-Host "  Scheduling hub shortcut: Ctrl+Shift+D"
 Write-Host "  Draw.io: open a .drawio file from the workspace"
-Write-Host "  Prefer docear.bat (uses bundled jre)"
+Write-Host "  Prefer twigmark.bat (uses bundled jre)"
 Write-Host ""
 
 if (-not $NoLaunch) {
@@ -423,5 +456,5 @@ if (-not $NoLaunch) {
     Start-DocearFromInstallDir -InstallDir $launchDir | Out-Null
 }
 else {
-    Write-Host "Skipped launch (-NoLaunch). Run: $launchDir\docear.exe"
+    Write-Host "Skipped launch (-NoLaunch). Run: $launchDir\twigmark.exe"
 }

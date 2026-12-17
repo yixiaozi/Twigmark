@@ -75,6 +75,10 @@ sync_plugin_dir() {
   fi
   mkdir -p "$dest_plugins" "$build_plugins"
   rm -rf "$dest_plugins/$name" "$build_plugins/$name"
+  local legacy="${name/org.twigmark.plugin./org.docear.plugin.}"
+  if [[ "$legacy" != "$name" ]]; then
+    rm -rf "$dest_plugins/$legacy" "$build_plugins/$legacy"
+  fi
   ditto "$src" "$dest_plugins/$name"
   ditto "$src" "$build_plugins/$name"
   echo "Synced $name -> $dest_plugins/$name"
@@ -98,14 +102,14 @@ build_freeplane() {
 deploy_plugins_incremental() {
   if [[ -n "$ONLY_PLUGIN" ]]; then
     case "$ONLY_PLUGIN" in
-      mermaid|org.docear.plugin.mermaid)
+      mermaid|org.docear.plugin.mermaid|org.twigmark.plugin.mermaid)
         build_mermaid
-        sync_plugin_dir "org.docear.plugin.mermaid" \
+        sync_plugin_dir "org.twigmark.plugin.mermaid" \
           "$REPO_ROOT/docear_plugin_mermaid/dist/org.docear.plugin.mermaid"
         ;;
-      core|org.docear.plugin.core)
+      core|org.docear.plugin.core|org.twigmark.plugin.core)
         build_core
-        sync_plugin_dir "org.docear.plugin.core" \
+        sync_plugin_dir "org.twigmark.plugin.core" \
           "$REPO_ROOT/docear_plugin_core/dist/org.docear.plugin.core"
         ;;
       freeplane|org.freeplane.core)
@@ -128,7 +132,7 @@ deploy_plugins_incremental() {
   # Default: ensure mermaid is built & synced; also copy any framework build/plugins that exist
   if [[ -d "$REPO_ROOT/docear_plugin_mermaid" ]]; then
     build_mermaid
-    sync_plugin_dir "org.docear.plugin.mermaid" \
+    sync_plugin_dir "org.twigmark.plugin.mermaid" \
       "$REPO_ROOT/docear_plugin_mermaid/dist/org.docear.plugin.mermaid"
   fi
   local build_plugins="$REPO_ROOT/docear_framework/build/plugins"
@@ -158,9 +162,10 @@ deploy_full_app() {
   # Ensure mermaid is present even if parent build skipped it somehow
   if [[ -d "$REPO_ROOT/docear_plugin_mermaid/dist/org.docear.plugin.mermaid" ]]; then
     mkdir -p "$built/Contents/Resources/Java/plugins"
+    rm -rf "$built/Contents/Resources/Java/plugins/org.twigmark.plugin.mermaid"
     rm -rf "$built/Contents/Resources/Java/plugins/org.docear.plugin.mermaid"
     ditto "$REPO_ROOT/docear_plugin_mermaid/dist/org.docear.plugin.mermaid" \
-      "$built/Contents/Resources/Java/plugins/org.docear.plugin.mermaid"
+      "$built/Contents/Resources/Java/plugins/org.twigmark.plugin.mermaid"
   fi
   echo "==== Replace $APP ===="
   local backup="/tmp/Twigmark.app.bak.$$"

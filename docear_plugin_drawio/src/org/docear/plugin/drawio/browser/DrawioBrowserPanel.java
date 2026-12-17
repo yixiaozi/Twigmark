@@ -422,7 +422,7 @@ public final class DrawioBrowserPanel extends JPanel {
 		        + "厂商： " + escapeHtml(vendor) + "<br>"
 		        + (detail.length() > 0 ? ("探测： " + escapeHtml(detail) + "<br><br>") : "<br>")
 		        + "解决方法（任选其一）：<br>"
-		        + "1. 用发行包里的 <code>docear-javafx.bat</code>（或含 <code>jre\\lib\\ext\\jfxrt.jar</code> 的捆绑 JRE）启动<br>"
+		        + "1. 用发行包里的 <code>twigmark-javafx.bat</code>（或含 <code>jre\\lib\\ext\\jfxrt.jar</code> 的捆绑 JRE）启动<br>"
 		        + "2. 项目根目录运行 <code>scripts\\setup-drawio-javafx.ps1</code> 后重新构建/部署<br>"
 		        + "3. 安装 BellSoft Liberica JDK 8 <i>Full</i>，并用该 JDK 启动 Docear<br>"
 		        + "4. 设置环境变量 <code>DOCEAR_JAVAFX_HOME</code> 指向含 JavaFX 的 JRE 根目录<br><br>"

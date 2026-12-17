@@ -115,5 +115,5 @@ foreach ($doc in @("README.md", "LICENSE", "CHANGELOG.md", "RELEASE_NOTES.md", "
 Write-Host ""
 Write-Host "Done." -ForegroundColor Green
 Write-Host "Portable zip: $aliasZip"
-Write-Host "Unzip and run docear.exe (launcher filename kept for compatibility)."
+Write-Host "Unzip and run twigmark.exe (or twigmark.bat, which uses the bundled JRE)."
 Write-Host ""
