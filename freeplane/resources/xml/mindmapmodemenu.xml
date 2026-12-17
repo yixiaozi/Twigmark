@@ -386,12 +386,10 @@
 				<menu_action action="CyclePomodoroSkinAction" />
 				<menu_separator />
 				<menu_action action="TodoistSyncAction" />
-				<menu_action action="TodoistSettingsAction" />
 			</menu_submenu>			
 			<menu_separator />
 			<menu_submenu name="encryption" name_ref="menu_encryption">
 				<menu_action action="EnterPassword" accelerator="control L" />
-				<menu_action action="EncryptionSettingsAction" />
 				<menu_action action="RemoveEncryption" />
 			</menu_submenu>
 			<menu_separator />
@@ -419,7 +417,7 @@
 				<menu_action action="OpenUserDirAction" />
 			</menu_category>
 			<menu_separator />
-			<menu_action action="PropertyAction" accelerator="control COMMA" menu_key="MB_PropertyAction"/>
+			<menu_action action="ProductSettingsAction" accelerator="control COMMA"/>
 		</menu_submenu>
 		<menu_submenu name="mindmaps" name_ref="mindmaps">
 			<menu_category name="modes" menu_key="main_menu_modes"/>
@@ -453,7 +451,6 @@
 			<menu_action action="MapSwitcherAction" accelerator="alt SPACE" />
 			<menu_action action="CalendarViewportAction" accelerator="control shift D" />
 			<menu_separator />
-			<menu_action action="EncryptionSettingsAction" />
 		</menu_submenu>
 	</menu_category>
 	<menu_category name="map_popup">		

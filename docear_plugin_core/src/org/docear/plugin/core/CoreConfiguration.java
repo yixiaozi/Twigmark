@@ -226,6 +226,9 @@ public class CoreConfiguration extends ALanguageController {
 		res.setDefaultProperty("OpenMapsViewLocation.icon", "/images/docear/tools/tools-ViewOpenMaps.png");
 		res.setDefaultProperty("formula.menuname.icon", "/images/docear/tools/tools-formulas.png");
 		res.setDefaultProperty("menu_encryption.icon", "/images/docear/tools/tools-PasswordProtection.png");
+		res.setDefaultProperty("export.icon", "/images/docear/tools/tools-export.png");
+		res.setDefaultProperty("import.icon", "/images/docear/tools/tools-import.png");
+		res.setDefaultProperty("TodoistSyncAction.icon", "/images/docear/tools/tools-todoist.png");
 		res.setDefaultProperty("menu_time.icon", "/images/docear/tools/tools-TimeManagement.png");
 		res.setDefaultProperty("scripting.icon", "/images/docear/tools/tools-Scripting.png");
 		
@@ -638,6 +641,7 @@ public class CoreConfiguration extends ALanguageController {
 				
 			}
 		});
+		modeController.getUserInputListenerFactory().getRibbonBuilder().registerContributorFactory("twigmarkSyncRibbon", new org.docear.plugin.core.ui.ribbons.TwigmarkSyncRibbonContributor());
 		File file = new File(Compat.getApplicationUserDirectory(), "docear_core_ribbon.xml");		
 		if (file.exists()) {
 			LogUtils.info("using alternative ribbon configuration file: "+file.getAbsolutePath());

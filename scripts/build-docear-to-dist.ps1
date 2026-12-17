@@ -266,6 +266,38 @@ if ([string]::IsNullOrWhiteSpace($dailyInstall)) {
     }
 }
 $launchDir = $installDir
+$flatInstall = $false
+$targetLauncher = Join-Path $TargetDir "freeplanelauncher.jar"
+if ((Test-Path -LiteralPath $targetLauncher) -and ($installDir -ne $TargetDir)) {
+    Write-Step "Overwrite versioned install at $TargetDir"
+    foreach ($dirName in @("core", "plugins", "resources", "jre", "doc", "scripts")) {
+        $srcDir = Join-Path $installDir $dirName
+        $dstDir = Join-Path $TargetDir $dirName
+        if (!(Test-Path -LiteralPath $srcDir)) {
+            continue
+        }
+        if (Test-Path -LiteralPath $dstDir) {
+            Remove-Item -LiteralPath $dstDir -Recurse -Force
+        }
+        Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
+        Write-Host "Replaced $dirName"
+    }
+    foreach ($name in @("framework.jar", "freeplanelauncher.jar", "docear.exe", "docearConsole.exe", "twigmark.exe", "docear.bat", "docear-javafx.bat", "docear.png", "license.txt", "init.xargs", "props.xargs")) {
+        $srcFile = Join-Path $installDir $name
+        if (Test-Path -LiteralPath $srcFile) {
+            Copy-Item -LiteralPath $srcFile -Destination (Join-Path $TargetDir $name) -Force
+        }
+    }
+    $nested = Join-Path $TargetDir "twigmark_windows"
+    if (Test-Path -LiteralPath $nested) {
+        Remove-Item -LiteralPath $nested -Recurse -Force
+        Write-Host "Removed nested $nested"
+    }
+    $installDir = $TargetDir
+    $flatInstall = $true
+    Write-Host "Versioned files overwritten in $TargetDir"
+}
+
 if ((-not [string]::IsNullOrWhiteSpace($dailyInstall)) -and (Test-Path $dailyInstall) -and ($installDir -ne $dailyInstall)) {
     $dailyLauncher = Join-Path $dailyInstall "freeplanelauncher.jar"
     $srcCoreLib = Join-Path $installDir "core\org.freeplane.core\lib"
@@ -335,6 +367,9 @@ if ((-not [string]::IsNullOrWhiteSpace($dailyInstall)) -and (Test-Path $dailyIns
         Write-Host "NOTE: user override exists (takes precedence over jar): $userRibbon"
     }
     $launchDir = $dailyInstall
+}
+if ($flatInstall) {
+    $launchDir = $TargetDir
 }
 
 Write-Step "Verify installed layout"

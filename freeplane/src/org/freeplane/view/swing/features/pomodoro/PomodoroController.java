@@ -29,6 +29,7 @@ public final class PomodoroController implements IExtension {
 		modeController.addAction(new CyclePomodoroSkinAction());
 		modeController.addAction(new BackfillPomodoroAction());
 		modeController.addExtension(PomodoroController.class, new PomodoroController());
+		TimelineSyncService.install();
 		modeController.getMapController().addMapLifeCycleListener(new IMapLifeCycleListener() {
 			public void onCreate(final MapModel map) {
 				if (map != null && map.getRootNode() != null) {
@@ -43,6 +44,7 @@ public final class PomodoroController implements IExtension {
 			}
 
 			public void onSaved(final MapModel map) {
+				TimelineSyncService.schedule();
 			}
 		});
 	}

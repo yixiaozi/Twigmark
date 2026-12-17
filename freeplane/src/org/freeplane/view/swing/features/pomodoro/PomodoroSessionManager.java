@@ -231,6 +231,9 @@ public final class PomodoroSessionManager {
 		}
 		updateTickState();
 		fireChanged();
+		if (focusMs > 0) {
+			TimelineSyncService.schedule();
+		}
 		// Only close the dock when no session is still running. Stopping one node
 		// (e.g. a paused one via its context menu) must not hide a dock that is
 		// showing another node whose pomodoro is still running.
@@ -263,6 +266,7 @@ public final class PomodoroSessionManager {
 		PomodoroNoteSync.sync(node, next);
 		fireChanged();
 		refreshWindow();
+		TimelineSyncService.schedule();
 	}
 
 	public void updateLogRecord(final NodeModel node, final int logIndex, final PomodoroSessionRecord record) {
@@ -284,6 +288,7 @@ public final class PomodoroSessionManager {
 		PomodoroNoteSync.sync(node, next);
 		fireChanged();
 		refreshWindow();
+		TimelineSyncService.schedule();
 	}
 
 	public void deleteLogRecord(final NodeModel node, final int logIndex) {
@@ -305,6 +310,7 @@ public final class PomodoroSessionManager {
 		PomodoroNoteSync.sync(node, next);
 		fireChanged();
 		refreshWindow();
+		// Do not delete the cloud row. A shared map or the 200-session cap must not erase timeline history.
 	}
 
 	/** Hide floating timer without stopping sessions (e.g. after explicit Stop). */

@@ -13,9 +13,10 @@
 				<ribbon_action action="QuickCommandAction" priority="top" accelerator="shift SPACE" />
 				<ribbon_action action="MapSwitcherAction" priority="top" accelerator="alt SPACE" />
 				<ribbon_action action="CalendarViewportAction" priority="top" accelerator="control shift D" />
-				<ribbon_action action="ProductSettingsAction" priority="top" />
+				<ribbon_action action="ProductSettingsAction" accelerator="control COMMA" priority="top" />
 				<ribbon_contributor name="nodePrivacyActionContributor" />
 			</ribbon_band>
+			<ribbon_contributor name="twigmarkSyncRibbon" orderPriority="last" />
 		</ribbon_task>
 		<ribbon_task name="view">
 			<ribbon_band name="view_mode" resize_policies="Mirror">

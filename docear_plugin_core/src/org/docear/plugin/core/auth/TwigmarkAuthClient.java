@@ -6,7 +6,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -17,9 +19,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 
 import org.freeplane.core.resources.ResourceController;
+import org.freeplane.core.util.MindMapDataRootResolver;
 
 /**
  * HTTP client for Twigmark account auth + per-user whole-tree file sync.
@@ -36,7 +40,11 @@ public final class TwigmarkAuthClient {
 
 	private static final int CONNECT_TIMEOUT_MS = 15000;
 	private static final int READ_TIMEOUT_MS = 120000;
+	private static final int BLOB_CHECK_BATCH = 500;
+	private static final long MAX_SYNC_FILE_BYTES = 80L * 1024L * 1024L;
 	private static final Charset UTF8 = Charset.forName("UTF-8");
+	private static final Object SESSION_LOCK = new Object();
+	private static boolean accountFileLoaded;
 
 	private final String apiBase;
 
@@ -161,32 +169,56 @@ public final class TwigmarkAuthClient {
 	 * Git-like incremental push: hash local files, upload only missing blobs, create commit.
 	 */
 	public SyncResult pushCommit(final File localRoot, final String message) throws IOException {
+		return pushCommit(localRoot, message, null);
+	}
+
+	public SyncResult pushCommit(final File localRoot, final String message, final SyncProgress progress)
+	        throws IOException {
 		if (localRoot == null || !localRoot.isDirectory()) {
 			throw new IOException("Local sync root is not a directory");
 		}
 		final List files = new ArrayList();
 		collectFiles(localRoot, localRoot, files);
+		report(progress, "scan", 0, files.size(), "");
 		final List entries = new ArrayList();
-		final Map hashToBytes = new HashMap();
+		final Map hashToFile = new HashMap();
+		int skipped = 0;
 		for (int i = 0; i < files.size(); i++) {
 			final File file = (File) files.get(i);
 			final String rel = sanitizeRelativePath(relativePath(localRoot, file));
-			final byte[] data = readFile(file);
-			final String hash = sha256Hex(data);
-			hashToBytes.put(hash, data);
+			report(progress, "scan", i + 1, files.size(), rel);
+			if (file.length() > MAX_SYNC_FILE_BYTES) {
+				skipped++;
+				continue;
+			}
+			final String hash;
+			try {
+				hash = sha256File(file);
+			}
+			catch (IOException ex) {
+				skipped++;
+				continue;
+			}
+			if (!hashToFile.containsKey(hash)) {
+				hashToFile.put(hash, file);
+			}
 			final StringBuilder entry = new StringBuilder();
 			entry.append("{\"path\":\"").append(jsonEscape(rel)).append("\",\"blobHash\":\"")
-			        .append(hash).append("\",\"size\":").append(data.length).append('}');
+			        .append(hash).append("\",\"size\":").append(file.length()).append('}');
 			entries.add(entry.toString());
 		}
-		final List hashes = new ArrayList(hashToBytes.keySet());
+		final List hashes = new ArrayList(hashToFile.keySet());
 		final List missing = checkMissingBlobs(hashes);
 		int uploaded = 0;
+		report(progress, "upload", 0, missing.size(), "");
 		for (int i = 0; i < missing.size(); i++) {
 			final String hash = (String) missing.get(i);
-			uploadBlob(hash, (byte[]) hashToBytes.get(hash));
+			final File file = (File) hashToFile.get(hash);
+			report(progress, "upload", i + 1, missing.size(), file == null ? "" : file.getName());
+			uploadBlob(hash, readFile(file));
 			uploaded++;
 		}
+		report(progress, "commit", files.size(), files.size(), "");
 		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
 		final String parentId = extractNestedString(headJson, "head", "id");
 		final StringBuilder body = new StringBuilder();
@@ -217,19 +249,24 @@ public final class TwigmarkAuthClient {
 		}
 		catch (NumberFormatException ignore) {
 		}
-		return new SyncResult(commitId, entryCount, uploaded, 0);
+		return new SyncResult(commitId, entryCount, uploaded, 0, skipped);
 	}
 
 	/**
 	 * Git-like incremental pull: paginate remote tree, download only missing blobs, materialize.
 	 */
 	public SyncResult pullCommit(final File localRoot) throws IOException {
+		return pullCommit(localRoot, null);
+	}
+
+	public SyncResult pullCommit(final File localRoot, final SyncProgress progress) throws IOException {
 		if (localRoot == null) {
 			throw new IOException("Local sync root is required");
 		}
 		if (!localRoot.exists() && !localRoot.mkdirs()) {
 			throw new IOException("Cannot create sync root: " + localRoot.getAbsolutePath());
 		}
+		report(progress, "pull", 0, 0, "");
 		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
 		final String commitId = extractNestedString(headJson, "head", "id");
 		if (commitId == null || commitId.length() == 0) {
@@ -254,6 +291,7 @@ public final class TwigmarkAuthClient {
 		}
 		final Set wanted = new HashSet();
 		int downloaded = 0;
+		report(progress, "download", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
 			wanted.add(entry.path);
@@ -268,7 +306,11 @@ public final class TwigmarkAuthClient {
 			}
 			writeFile(target, data);
 			downloaded++;
+			if (downloaded % 5 == 0) {
+				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
+			}
 		}
+		report(progress, "download", downloaded, remoteEntries.size(), "");
 		// Remove local files not in remote tree (same skip rules as push collect).
 		final List localFiles = new ArrayList();
 		collectFiles(localRoot, localRoot, localFiles);
@@ -282,18 +324,84 @@ public final class TwigmarkAuthClient {
 		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded);
 	}
 
-	private List checkMissingBlobs(final List hashes) throws IOException {
-		final StringBuilder body = new StringBuilder("{\"hashes\":[");
-		for (int i = 0; i < hashes.size(); i++) {
-			if (i > 0) {
-				body.append(',');
-			}
-			body.append('"').append(jsonEscape((String) hashes.get(i))).append('"');
+	public List fetchHistory(final int limit) throws IOException {
+		final int capped = limit < 1 ? 1 : Math.min(limit, 50);
+		final String json = request("GET", "/api/sync/history?limit=" + capped, null, requireToken(), null);
+		final List items = new ArrayList();
+		final int commits = json.indexOf("\"commits\"");
+		if (commits < 0) {
+			return items;
 		}
-		body.append("]}");
-		final String response = request("POST", "/api/sync/blobs/check", body.toString(), requireToken(),
-		        "application/json");
-		return extractStringArray(response, "missing");
+		int idx = json.indexOf('[', commits);
+		if (idx < 0) {
+			return items;
+		}
+		while (idx < json.length()) {
+			final int obj = json.indexOf('{', idx);
+			if (obj < 0) {
+				break;
+			}
+			final int end = json.indexOf('}', obj);
+			if (end < 0) {
+				break;
+			}
+			final String slice = json.substring(obj, end + 1);
+			final String id = extractString(slice, "id");
+			final String message = extractString(slice, "message");
+			final String created = extractString(slice, "createdAt");
+			final String count = extractString(slice, "entryCount");
+			long createdAt = 0L;
+			int entryCount = 0;
+			try {
+				createdAt = Long.parseLong(created);
+			}
+			catch (Exception ignore) {
+			}
+			try {
+				entryCount = Integer.parseInt(count);
+			}
+			catch (Exception ignore) {
+			}
+			if (id != null && id.length() > 0) {
+				items.add(new HistoryItem(id, message == null ? "" : message, createdAt, entryCount));
+			}
+			idx = end + 1;
+			if (json.indexOf(']', idx) >= 0 && json.indexOf('{', idx) > json.indexOf(']', idx)) {
+				break;
+			}
+		}
+		return items;
+	}
+
+	private static void report(final SyncProgress progress, final String stage, final int done, final int total,
+	        final String detail) {
+		if (progress == null) {
+			return;
+		}
+		try {
+			progress.onProgress(stage, done, total, detail == null ? "" : detail);
+		}
+		catch (Exception ignore) {
+		}
+	}
+
+	private List checkMissingBlobs(final List hashes) throws IOException {
+		final List missing = new ArrayList();
+		for (int start = 0; start < hashes.size(); start += BLOB_CHECK_BATCH) {
+			final int end = Math.min(start + BLOB_CHECK_BATCH, hashes.size());
+			final StringBuilder body = new StringBuilder("{\"hashes\":[");
+			for (int i = start; i < end; i++) {
+				if (i > start) {
+					body.append(',');
+				}
+				body.append('"').append(jsonEscape((String) hashes.get(i))).append('"');
+			}
+			body.append("]}");
+			final String response = request("POST", "/api/sync/blobs/check", body.toString(), requireToken(),
+			        "application/json");
+			missing.addAll(extractStringArray(response, "missing"));
+		}
+		return missing;
 	}
 
 	private void uploadBlob(final String hash, final byte[] data) throws IOException {
@@ -305,15 +413,34 @@ public final class TwigmarkAuthClient {
 		return requestRaw("GET", "/api/sync/blob/" + hash, null, requireToken(), null);
 	}
 
+	private static String sha256File(final File file) throws IOException {
+		try {
+			final MessageDigest md = MessageDigest.getInstance("SHA-256");
+			final FileInputStream in = new FileInputStream(file);
+			try {
+				final byte[] buf = new byte[65536];
+				int n;
+				while ((n = in.read(buf)) >= 0) {
+					md.update(buf, 0, n);
+				}
+			}
+			finally {
+				in.close();
+			}
+			return hex(md.digest());
+		}
+		catch (IOException ex) {
+			throw ex;
+		}
+		catch (Exception ex) {
+			throw new IOException("SHA-256 unavailable", ex);
+		}
+	}
+
 	private static String sha256Hex(final byte[] data) throws IOException {
 		try {
 			final MessageDigest md = MessageDigest.getInstance("SHA-256");
-			final byte[] dig = md.digest(data == null ? new byte[0] : data);
-			final StringBuilder sb = new StringBuilder(dig.length * 2);
-			for (int i = 0; i < dig.length; i++) {
-				sb.append(String.format("%02x", Integer.valueOf(dig[i] & 0xff)));
-			}
-			return sb.toString();
+			return hex(md.digest(data == null ? new byte[0] : data));
 		}
 		catch (Exception e) {
 			throw new IOException("SHA-256 unavailable", e);
@@ -406,24 +533,50 @@ public final class TwigmarkAuthClient {
 		}
 	}
 
+	/** Progress notices for a long push or pull. Called from the sync thread. */
+	public interface SyncProgress {
+		void onProgress(String stage, int done, int total, String detail);
+	}
+
+	public static final class HistoryItem {
+		public final String id;
+		public final String message;
+		public final long createdAt;
+		public final int entryCount;
+
+		public HistoryItem(final String id, final String message, final long createdAt, final int entryCount) {
+			this.id = id;
+			this.message = message;
+			this.createdAt = createdAt;
+			this.entryCount = entryCount;
+		}
+	}
+
 	public static final class SyncResult {
 		public final String commitId;
 		public final int entryCount;
 		public final int blobsUploaded;
 		public final int blobsDownloaded;
+		public final int skipped;
 
 		public SyncResult(final String commitId, final int entryCount, final int blobsUploaded,
 		        final int blobsDownloaded) {
+			this(commitId, entryCount, blobsUploaded, blobsDownloaded, 0);
+		}
+
+		public SyncResult(final String commitId, final int entryCount, final int blobsUploaded,
+		        final int blobsDownloaded, final int skipped) {
 			this.commitId = commitId;
 			this.entryCount = entryCount;
 			this.blobsUploaded = blobsUploaded;
 			this.blobsDownloaded = blobsDownloaded;
+			this.skipped = skipped;
 		}
 	}
 
 	public static String currentToken() {
-		final String token = ResourceController.getResourceController().getProperty(PROP_TOKEN, "");
-		return token == null ? "" : token.trim();
+		ensureAccountFileLoaded();
+		return rawProperty(PROP_TOKEN);
 	}
 
 	public static boolean isSignedIn() {
@@ -431,8 +584,13 @@ public final class TwigmarkAuthClient {
 	}
 
 	public static String currentUsername() {
-		final String v = ResourceController.getResourceController().getProperty(PROP_USERNAME, "");
-		return v == null ? "" : v.trim();
+		ensureAccountFileLoaded();
+		return rawProperty(PROP_USERNAME);
+	}
+
+	public static String currentEmail() {
+		ensureAccountFileLoaded();
+		return rawProperty(PROP_EMAIL);
 	}
 
 	public static void clearSession() {
@@ -441,6 +599,8 @@ public final class TwigmarkAuthClient {
 		rc.setProperty(PROP_USERNAME, "");
 		rc.setProperty(PROP_EMAIL, "");
 		rc.setProperty(PROP_USER_ID, "");
+		writeAccountFile("", rawProperty(PROP_USERNAME), "", "", rawProperty(PROP_API_BASE));
+		flushPreferences();
 	}
 
 	public static void persistApiBase(final String apiBase) {
@@ -457,6 +617,123 @@ public final class TwigmarkAuthClient {
 		rc.setProperty(PROP_USERNAME, username == null ? "" : username);
 		rc.setProperty(PROP_EMAIL, email == null ? "" : email);
 		rc.setProperty(PROP_USER_ID, userId == null ? "" : userId);
+		writeAccountFile(token, username, email, userId, rawProperty(PROP_API_BASE));
+		flushPreferences();
+	}
+
+	private static String rawProperty(final String key) {
+		final String value = ResourceController.getResourceController().getProperty(key, "");
+		return value == null ? "" : value.trim();
+	}
+
+	private static File accountFile() {
+		return new File(MindMapDataRootResolver.getApplicationConfigDirectory(), "twigmark-account.properties");
+	}
+
+	/** Login used to live only in memory until the process exited cleanly, so a restart asked again. */
+	private static void ensureAccountFileLoaded() {
+		if (accountFileLoaded) {
+			return;
+		}
+		synchronized (SESSION_LOCK) {
+			if (accountFileLoaded) {
+				return;
+			}
+			accountFileLoaded = true;
+			if (rawProperty(PROP_TOKEN).length() > 0) {
+				return;
+			}
+			final File file = accountFile();
+			if (!file.isFile()) {
+				return;
+			}
+			final Properties props = new Properties();
+			InputStreamReader reader = null;
+			try {
+				reader = new InputStreamReader(new FileInputStream(file), UTF8);
+				props.load(reader);
+			}
+			catch (Exception ignore) {
+				return;
+			}
+			finally {
+				if (reader != null) {
+					try {
+						reader.close();
+					}
+					catch (IOException ignore) {
+					}
+				}
+			}
+			final String token = props.getProperty("token", "");
+			if (token == null || token.trim().length() == 0) {
+				return;
+			}
+			final ResourceController rc = ResourceController.getResourceController();
+			rc.setProperty(PROP_TOKEN, token.trim());
+			rc.setProperty(PROP_USERNAME, valueOf(props, "username"));
+			rc.setProperty(PROP_EMAIL, valueOf(props, "email"));
+			rc.setProperty(PROP_USER_ID, valueOf(props, "userId"));
+			final String apiBase = valueOf(props, "apiBase");
+			if (apiBase.length() > 0) {
+				rc.setProperty(PROP_API_BASE, trimSlash(apiBase));
+			}
+		}
+	}
+
+	private static void writeAccountFile(final String token, final String username, final String email,
+	        final String userId, final String apiBase) {
+		synchronized (SESSION_LOCK) {
+			accountFileLoaded = true;
+			OutputStreamWriter writer = null;
+			try {
+				final File file = accountFile();
+				final File parent = file.getParentFile();
+				if (parent != null && !parent.exists()) {
+					parent.mkdirs();
+				}
+				final Properties props = new Properties();
+				props.setProperty("token", token == null ? "" : token);
+				props.setProperty("username", username == null ? "" : username);
+				props.setProperty("email", email == null ? "" : email);
+				props.setProperty("userId", userId == null ? "" : userId);
+				props.setProperty("apiBase", apiBase == null ? "" : apiBase);
+				writer = new OutputStreamWriter(new FileOutputStream(file), UTF8);
+				props.store(writer, "Twigmark account session");
+			}
+			catch (Exception ignore) {
+			}
+			finally {
+				if (writer != null) {
+					try {
+						writer.close();
+					}
+					catch (IOException ignore) {
+					}
+				}
+			}
+		}
+	}
+
+	private static void flushPreferences() {
+		try {
+			ResourceController.getResourceController().saveProperties();
+		}
+		catch (Exception ignore) {
+		}
+	}
+
+	private static String valueOf(final Properties props, final String key) {
+		final String value = props.getProperty(key, "");
+		return value == null ? "" : value.trim();
+	}
+
+	private static String hex(final byte[] dig) {
+		final StringBuilder sb = new StringBuilder(dig.length * 2);
+		for (int i = 0; i < dig.length; i++) {
+			sb.append(String.format("%02x", Integer.valueOf(dig[i] & 0xff)));
+		}
+		return sb.toString();
 	}
 
 	private String requireToken() throws IOException {
@@ -550,6 +827,27 @@ public final class TwigmarkAuthClient {
 		}
 	}
 
+	static List listSyncFiles(final File root) {
+		final List files = new ArrayList();
+		if (root != null && root.isDirectory()) {
+			collectFiles(root, root, files);
+		}
+		return files;
+	}
+
+	static String syncRelativePath(final File root, final File file) {
+		final String rootPath = root.getAbsolutePath();
+		final String filePath = file.getAbsolutePath();
+		if (!filePath.startsWith(rootPath)) {
+			return file.getName();
+		}
+		String rel = filePath.substring(rootPath.length());
+		while (rel.startsWith(File.separator)) {
+			rel = rel.substring(1);
+		}
+		return rel.replace(File.separatorChar, '/');
+	}
+
 	private static void collectFiles(final File root, final File dir, final List out) {
 		final File[] children = dir.listFiles();
 		if (children == null) {
@@ -571,14 +869,36 @@ public final class TwigmarkAuthClient {
 	}
 
 	private static boolean shouldSkipDir(final String name) {
-		return ".git".equals(name) || "_data".equals(name) || ".data".equals(name) || ".Twigmark".equals(name)
-		        || "__MACOSX".equals(name);
+		return ".git".equals(name) || ".svn".equals(name) || ".hg".equals(name) || ".jj".equals(name)
+		        || "_data".equals(name) || ".data".equals(name) || ".Twigmark".equals(name)
+		        || "__MACOSX".equals(name) || "__pycache__".equals(name);
 	}
 
+	/** Office lock files, VCS leftovers, and editor scratch files. Not user content. */
 	private static boolean shouldSkipFile(final String name) {
+		if (name == null || name.length() == 0) {
+			return true;
+		}
 		final String lower = name.toLowerCase();
-		return lower.endsWith(".tmp") || lower.endsWith(".part") || lower.endsWith(".swp") || name.endsWith("~")
-		        || ".DS_Store".equals(name) || "Thumbs.db".equals(name);
+		if ("thumbs.db".equals(lower) || "ehthumbs.db".equals(lower) || "ehthumbs_vista.db".equals(lower)
+		        || "desktop.ini".equals(lower) || ".ds_store".equals(lower)) {
+			return true;
+		}
+		// Excel/Word/PowerPoint owner file, LibreOffice lock, AppleDouble resource fork.
+		if (name.startsWith("~$") || name.startsWith("._") || name.startsWith(".~lock.")) {
+			return true;
+		}
+		if (name.endsWith("~") || lower.endsWith(".swp") || lower.endsWith(".swo") || lower.endsWith(".swn")) {
+			return true;
+		}
+		if (lower.endsWith(".tmp") || lower.endsWith(".temp") || lower.endsWith(".part")
+		        || lower.endsWith(".crdownload") || lower.endsWith(".partial") || lower.endsWith(".download")) {
+			return true;
+		}
+		// Word/Excel recovery copies, Access locks, git merge leftovers.
+		return lower.endsWith(".asd") || lower.endsWith(".wbk") || lower.endsWith(".xlk")
+		        || lower.endsWith(".laccdb") || lower.endsWith(".ldb") || lower.endsWith(".orig")
+		        || lower.endsWith(".rej");
 	}
 
 	private static String relativePath(final File root, final File file) throws IOException {
@@ -592,6 +912,34 @@ public final class TwigmarkAuthClient {
 			rel = rel.substring(1);
 		}
 		return rel.replace(File.separatorChar, '/');
+	}
+
+	/** Allow real note names (CJK punctuation, parentheses). Block traversal and Windows-reserved characters. */
+	private static boolean isSafePathSegment(final String part) {
+		if (part == null || part.length() == 0 || ".".equals(part) || "..".equals(part)) {
+			return false;
+		}
+		for (int i = 0; i < part.length(); i++) {
+			final char c = part.charAt(i);
+			if (c < 0x20 || c == 0x7f) {
+				return false;
+			}
+			switch (c) {
+			case '/':
+			case '\\':
+			case ':':
+			case '*':
+			case '?':
+			case '"':
+			case '<':
+			case '>':
+			case '|':
+				return false;
+			default:
+				break;
+			}
+		}
+		return true;
 	}
 
 	static String sanitizeRelativePath(final String relativePath) throws IOException {
@@ -612,7 +960,7 @@ public final class TwigmarkAuthClient {
 			if (part.length() == 0 || part.equals(".")) {
 				continue;
 			}
-			if (part.equals("..") || !part.matches("^[A-Za-z0-9._\\- \\u4e00-\\u9fff]+$")) {
+			if (!isSafePathSegment(part)) {
 				throw new IOException("Invalid path segment: " + part);
 			}
 			if (sb.length() > 0) {

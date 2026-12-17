@@ -22,9 +22,12 @@ USER = os.environ.get("TWIGMARK_E2E_USER", "uitest_user1")
 EMAIL = os.environ.get("TWIGMARK_E2E_EMAIL", "uitest@example.com")
 PASS = os.environ.get("TWIGMARK_E2E_PASS", "UiTestPass1")
 
-SKIP_DIRS = {".git", "_data", ".data", ".Twigmark", "__MACOSX"}
-SKIP_FILE_SUFFIXES = (".tmp", ".part", ".swp")
-SKIP_FILE_NAMES = {".DS_Store", "Thumbs.db"}
+SKIP_DIRS = {".git", ".svn", ".hg", ".jj", "_data", ".data", ".Twigmark", "__MACOSX", "__pycache__"}
+SKIP_FILE_SUFFIXES = (
+    ".tmp", ".temp", ".part", ".crdownload", ".partial", ".download",
+    ".swp", ".swo", ".swn", ".asd", ".wbk", ".xlk", ".laccdb", ".ldb", ".orig", ".rej",
+)
+SKIP_FILE_NAMES = {".ds_store", "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "desktop.ini"}
 
 
 def call(method: str, path: str, body: bytes | None = None, token: str | None = None, content_type: str | None = None):
@@ -47,7 +50,9 @@ def encode_path(rel: str) -> str:
 
 def should_skip_file(name: str) -> bool:
     lower = name.lower()
-    if name.endswith("~") or name in SKIP_FILE_NAMES:
+    if not name or lower in SKIP_FILE_NAMES or name.endswith("~"):
+        return True
+    if name.startswith("~$") or name.startswith("._") or name.startswith(".~lock."):
         return True
     return any(lower.endswith(suf) for suf in SKIP_FILE_SUFFIXES)
 

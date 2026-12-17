@@ -30,6 +30,10 @@ DEFAULT_PAGE = 500
 MAX_PAGE = 2000
 MAX_CHECK_HASHES = 2000
 MAX_COMMIT_ENTRIES = 100_000
+# Per path: keep the current content plus older copies, at most this many.
+KEEP_FILE_VERSIONS = 10
+# Historical copies older than this may be removed. The current copy stays.
+FILE_VERSION_MAX_AGE_SECONDS = 183 * 24 * 60 * 60
 
 
 class SyncError(Exception):
@@ -308,6 +312,7 @@ def create_commit(
         "ON CONFLICT(user_id) DO UPDATE SET commit_id = excluded.commit_id",
         (user_id, commit_id),
     )
+    pruned = prune_file_versions(conn, user_id, now)
     return {
         "id": commit_id,
         "parentId": parent_id,
@@ -315,7 +320,121 @@ def create_commit(
         "createdAt": now,
         "entryCount": len(cleaned),
         "treeDigest": tree_digest,
+        "prunedBlobs": pruned,
     }
+
+
+def prune_file_versions(conn: sqlite3.Connection, user_id: str, now: int) -> list[str]:
+    """Drop historical file copies beyond 10 versions or older than 6 months.
+
+    The current HEAD tree is kept intact. A version is one distinct blob for a
+    path. Returns blob hashes that are no longer referenced and can be unlinked
+    after the surrounding transaction commits.
+    """
+    head = conn.execute(
+        "SELECT commit_id FROM sync_heads WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    head_id = head["commit_id"] if head else None
+    rows = conn.execute(
+        "SELECT e.commit_id AS commit_id, e.path AS path, e.blob_hash AS blob_hash, "
+        "c.created_at AS created_at "
+        "FROM sync_tree_entries e "
+        "JOIN sync_commits c ON c.id = e.commit_id "
+        "WHERE c.user_id = ?",
+        (user_id,),
+    ).fetchall()
+    newest: dict[tuple[str, str], tuple[int, str]] = {}
+    head_hash: dict[str, str] = {}
+    for row in rows:
+        key = (row["path"], row["blob_hash"])
+        prev = newest.get(key)
+        if prev is None or int(row["created_at"]) >= prev[0]:
+            newest[key] = (int(row["created_at"]), row["commit_id"])
+        if head_id is not None and row["commit_id"] == head_id:
+            head_hash[row["path"]] = row["blob_hash"]
+
+    by_path: dict[str, list[tuple[int, str, str]]] = {}
+    for (path, blob), (created_at, commit_id) in newest.items():
+        by_path.setdefault(path, []).append((created_at, blob, commit_id))
+
+    keep: set[tuple[str, str]] = set()
+    if head_id is not None:
+        for row in rows:
+            if row["commit_id"] == head_id:
+                keep.add((row["commit_id"], row["path"]))
+
+    for path, versions in by_path.items():
+        versions.sort(key=lambda item: item[0], reverse=True)
+        current = head_hash.get(path)
+        kept = 0
+        for created_at, blob, commit_id in versions:
+            is_current = current is not None and blob == current
+            if is_current:
+                kept += 1
+                continue
+            if kept >= KEEP_FILE_VERSIONS:
+                break
+            if now - created_at > FILE_VERSION_MAX_AGE_SECONDS:
+                continue
+            keep.add((commit_id, path))
+            kept += 1
+
+    conn.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS keep_tree ("
+        "commit_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (commit_id, path))"
+    )
+    conn.execute("DELETE FROM keep_tree")
+    if keep:
+        conn.executemany(
+            "INSERT INTO keep_tree(commit_id, path) VALUES (?, ?)", list(keep)
+        )
+    conn.execute(
+        "DELETE FROM sync_tree_entries WHERE commit_id IN ("
+        "SELECT id FROM sync_commits WHERE user_id = ?"
+        ") AND NOT EXISTS ("
+        "SELECT 1 FROM keep_tree k "
+        "WHERE k.commit_id = sync_tree_entries.commit_id AND k.path = sync_tree_entries.path"
+        ")",
+        (user_id,),
+    )
+    conn.execute(
+        "UPDATE sync_commits SET entry_count = ("
+        "SELECT COUNT(*) FROM sync_tree_entries e WHERE e.commit_id = sync_commits.id"
+        ") WHERE user_id = ?",
+        (user_id,),
+    )
+    if head_id is None:
+        conn.execute("DELETE FROM sync_commits WHERE user_id = ? AND entry_count = 0", (user_id,))
+    else:
+        conn.execute(
+            "DELETE FROM sync_commits WHERE user_id = ? AND entry_count = 0 AND id <> ?",
+            (user_id, head_id),
+        )
+    orphan_rows = conn.execute(
+        "SELECT hash FROM sync_blobs WHERE user_id = ? AND hash NOT IN ("
+        "SELECT e.blob_hash FROM sync_tree_entries e "
+        "JOIN sync_commits c ON c.id = e.commit_id WHERE c.user_id = ?"
+        ")",
+        (user_id, user_id),
+    ).fetchall()
+    orphans = [row["hash"] for row in orphan_rows]
+    if orphans:
+        conn.executemany(
+            "DELETE FROM sync_blobs WHERE user_id = ? AND hash = ?",
+            [(user_id, digest) for digest in orphans],
+        )
+    return orphans
+
+
+def delete_blob_files(blobs_root: str, user_id: str, digests: list[str]) -> None:
+    for digest in digests:
+        if not HASH_RE.match(digest):
+            continue
+        path = blob_path(blobs_root, user_id, digest)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def materialize_commit(
@@ -351,7 +470,7 @@ def materialize_commit(
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in {".git", "_data", ".data", ".Twigmark", "__MACOSX"} and not d.startswith(".")
+            if d not in {".git", ".svn", ".hg", ".jj", "_data", ".data", ".Twigmark", "__MACOSX", "__pycache__"}
         ]
         rel_dir = os.path.relpath(dirpath, files_root_user)
         for name in filenames:

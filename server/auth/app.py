@@ -17,6 +17,10 @@ Endpoints:
   PUT  /api/sync/blob/<sha256>  upload content-addressed blob
   GET  /api/sync/blob/<sha256>  download blob
   POST /api/sync/commits   create commit from entries (fast-forward)
+  POST /mcp                 MCP JSON-RPC (Bearer tm_/tmk_ or Basic username:password)
+  GET  /mcp                 endpoint description
+  GET/POST /api/account/tokens    list or create an MCP token
+  DELETE /api/account/tokens/<id>
   GET  /health
 
 Legacy per-user tree: FILES_ROOT/<user_id>/ (materialized checkout).
@@ -26,6 +30,7 @@ Git-like store: BLOBS_ROOT/<hh>/<sha256> + sync_* tables (dedupe + history).
 from __future__ import annotations
 
 import hashlib
+import sys
 import hmac
 import json
 import os
@@ -38,6 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
+import mcp_gateway
 import sync_store
 
 HOST = os.environ.get("TWIGMARK_AUTH_HOST", "127.0.0.1")
@@ -68,10 +74,45 @@ MAX_FILE_BYTES = int(os.environ.get("TWIGMARK_AUTH_MAX_FILE_BYTES", str(100 * 10
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-# One path segment: letters, digits, underscore, dot, hyphen, common CJK.
-PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._\- \u4e00-\u9fff]+$")
-SKIP_DIR_NAMES = {".git", "_data", ".data", ".Twigmark", "__MACOSX"}
-SKIP_FILE_SUFFIXES = (".tmp", ".part", ".swp", "~")
+# Reject traversal and characters that are illegal in a Windows file name.
+# Punctuation used in real notes (，、《》、（）) is allowed.
+UNSAFE_SEGMENT_RE = re.compile(r"[\x00-\x1f\x7f\\/:*?\"<>|]")
+SKIP_DIR_NAMES = {
+    ".git",
+    ".svn",
+    ".hg",
+    ".jj",
+    "_data",
+    ".data",
+    ".Twigmark",
+    "__MACOSX",
+    "__pycache__",
+}
+SKIP_FILE_NAMES = {
+    ".ds_store",
+    "thumbs.db",
+    "ehthumbs.db",
+    "ehthumbs_vista.db",
+    "desktop.ini",
+}
+SKIP_FILE_SUFFIXES = (
+    ".tmp",
+    ".temp",
+    ".part",
+    ".crdownload",
+    ".partial",
+    ".download",
+    ".swp",
+    ".swo",
+    ".swn",
+    ".asd",
+    ".wbk",
+    ".xlk",
+    ".laccdb",
+    ".ldb",
+    ".orig",
+    ".rej",
+)
 
 _DB_LOCK = threading.RLock()
 
@@ -113,6 +154,22 @@ def _ensure_db() -> None:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mcp_tokens (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    created_at INTEGER NOT NULL,
+                    last_used_at INTEGER,
+                    FOREIGN KEY(user_id) REFERENCES users(id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id)"
             )
             sync_store.ensure_sync_schema(conn)
             conn.commit()
@@ -201,12 +258,11 @@ def register_user(username: str, email: str, password: str) -> dict[str, Any]:
     return _user_public(row)
 
 
-def login_user(identifier: str, password: str) -> dict[str, Any]:
+def authenticate_user(identifier: str, password: str) -> dict[str, Any]:
     identifier = (identifier or "").strip()
     password = password or ""
     if not identifier or not password:
-        raise ApiError(400, "missing_fields", "请填写账号和密码")
-
+        raise ApiError(401, "unauthorized", "请提供用户名和密码")
     with _DB_LOCK:
         conn = _connect()
         try:
@@ -224,18 +280,26 @@ def login_user(identifier: str, password: str) -> dict[str, Any]:
                 password, row["password_salt"], row["password_hash"]
             ):
                 raise ApiError(401, "invalid_credentials", "用户名/邮箱或密码不正确")
+            return _user_public(row)
+        finally:
+            conn.close()
 
-            token = _new_token()
-            now = _utc_now()
+
+def login_user(identifier: str, password: str) -> dict[str, Any]:
+    user = authenticate_user(identifier, password)
+    token = _new_token()
+    now = _utc_now()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
             conn.execute(
                 """
                 INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
                 VALUES (?, ?, ?, ?)
                 """,
-                (_hash_token(token), row["id"], now, now + TOKEN_TTL_SECONDS),
+                (_hash_token(token), user["id"], now, now + TOKEN_TTL_SECONDS),
             )
             conn.commit()
-            user = _user_public(row)
         finally:
             conn.close()
 
@@ -247,7 +311,7 @@ def login_user(identifier: str, password: str) -> dict[str, Any]:
 
 
 def resolve_session(token: str) -> dict[str, Any]:
-    if not token or not token.startswith("tm_"):
+    if not token or not token.startswith("tm_") or token.startswith("tmk_"):
         raise ApiError(401, "unauthorized", "未登录或令牌无效")
     token_hash = _hash_token(token)
     now = _utc_now()
@@ -265,6 +329,109 @@ def resolve_session(token: str) -> dict[str, Any]:
             if row is None:
                 raise ApiError(401, "unauthorized", "未登录或令牌已过期")
             return _user_public(row)
+        finally:
+            conn.close()
+
+
+def resolve_access(token: str) -> dict[str, Any]:
+    if token.startswith("tmk_"):
+        return resolve_mcp_token(token)
+    return resolve_session(token)
+
+
+def resolve_mcp_token(token: str) -> dict[str, Any]:
+    if not token.startswith("tmk_"):
+        raise ApiError(401, "unauthorized", "令牌无效")
+    token_hash = _hash_token(token)
+    now = _utc_now()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT u.* FROM mcp_tokens t
+                JOIN users u ON u.id = t.user_id
+                WHERE t.token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                raise ApiError(401, "unauthorized", "令牌无效或已作废")
+            conn.execute(
+                "UPDATE mcp_tokens SET last_used_at = ? WHERE token_hash = ?",
+                (now, token_hash),
+            )
+            conn.commit()
+            return _user_public(row)
+        finally:
+            conn.close()
+
+
+def list_mcp_tokens(user_id: str) -> list[dict[str, Any]]:
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, name, created_at, last_used_at
+                FROM mcp_tokens WHERE user_id = ?
+                ORDER BY created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+    return [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "createdAt": row["created_at"],
+            "lastUsedAt": row["last_used_at"],
+        }
+        for row in rows
+    ]
+
+
+def create_mcp_token(user_id: str, name: str) -> dict[str, Any]:
+    label = (name or "").strip() or "MCP"
+    if len(label) > 40:
+        raise ApiError(400, "invalid_name", "名称不超过 40 个字")
+    token = "tmk_" + secrets.token_hex(24)
+    token_id = secrets.token_hex(8)
+    now = _utc_now()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM mcp_tokens WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()["n"]
+            if count >= 20:
+                raise ApiError(400, "too_many", "最多保留 20 个令牌，请先作废不用的")
+            conn.execute(
+                """
+                INSERT INTO mcp_tokens (id, user_id, name, token_hash, created_at, last_used_at)
+                VALUES (?, ?, ?, ?, ?, NULL)
+                """,
+                (token_id, user_id, label, _hash_token(token), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"id": token_id, "name": label, "token": token, "createdAt": now}
+
+
+def revoke_mcp_token(user_id: str, token_id: str) -> None:
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "DELETE FROM mcp_tokens WHERE id = ? AND user_id = ?",
+                (token_id, user_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise ApiError(404, "not_found", "令牌不存在")
         finally:
             conn.close()
 
@@ -300,7 +467,7 @@ def _normalize_rel_path(name: str) -> str:
     for part in raw.split("/"):
         if part in ("", "."):
             continue
-        if part == ".." or not PATH_SEGMENT_RE.match(part):
+        if not _segment_ok(part):
             raise ApiError(400, "invalid_path", f"路径段不合法: {part}")
         parts.append(part)
     if not parts:
@@ -317,16 +484,25 @@ def _resolve_user_path(user_id: str, rel: str) -> tuple[str, str]:
     return safe, full
 
 
+def _segment_ok(part: str) -> bool:
+    return bool(part) and part not in (".", "..") and UNSAFE_SEGMENT_RE.search(part) is None
+
+
 def _should_skip_dir(name: str) -> bool:
-    return name in SKIP_DIR_NAMES or name.startswith(".")
+    return name in SKIP_DIR_NAMES
 
 
 def _should_skip_file(name: str) -> bool:
+    if not name:
+        return True
     lower = name.lower()
-    if name.startswith(".") and name not in (".gitignore", ".nojekyll"):
-        # allow common dotfiles that are content; skip editor junk
-        if lower.endswith(SKIP_FILE_SUFFIXES) or name in (".DS_Store", "Thumbs.db"):
-            return True
+    if lower in SKIP_FILE_NAMES:
+        return True
+    # Office owner file (~$202609.xlsx), LibreOffice lock, AppleDouble.
+    if name.startswith("~$") or name.startswith("._") or name.startswith(".~lock."):
+        return True
+    if name.endswith("~"):
+        return True
     return lower.endswith(SKIP_FILE_SUFFIXES)
 
 
@@ -381,6 +557,70 @@ def write_user_file(user_id: str, name: str, content: bytes) -> dict[str, Any]:
     return {"path": safe, "name": os.path.basename(safe), "size": st.st_size, "updatedAt": int(st.st_mtime)}
 
 
+def change_account_file(user_id: str, rel: str, content: Optional[bytes], message: str) -> dict[str, Any]:
+    """Add, replace, or delete one path by writing a new sync commit.
+
+    ``content is None`` deletes the path. The checkout is updated to match,
+    so a later desktop pull sees the same tree.
+    """
+    safe = _normalize_rel_path(rel)
+    if content is not None:
+        base = safe.split("/")[-1]
+        if _should_skip_file(base) or any(part in SKIP_DIR_NAMES for part in safe.split("/")):
+            raise ApiError(400, "ignored_file", "临时文件不会写入同步记录")
+    now = _utc_now()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            sync_store.ensure_sync_schema(conn)
+            head = sync_store.get_head(conn, user_id)
+            parent_id = head["id"] if head else None
+            entries: list[dict[str, Any]] = []
+            found = False
+            if parent_id:
+                rows = conn.execute(
+                    "SELECT path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ? ORDER BY path",
+                    (parent_id,),
+                ).fetchall()
+                for row in rows:
+                    if row["path"] == safe:
+                        found = True
+                        continue
+                    entries.append(
+                        {"path": row["path"], "blobHash": row["blob_hash"], "size": row["size"]}
+                    )
+            if content is None:
+                if not found:
+                    raise ApiError(404, "not_found", f"文件不存在: {safe}")
+            else:
+                digest = sync_store.sha256_bytes(content)
+                sync_store.put_blob(conn, BLOBS_ROOT, user_id, digest, content, now)
+                entries.append({"path": safe, "blobHash": digest, "size": len(content)})
+            commit = sync_store.create_commit(
+                conn,
+                BLOBS_ROOT,
+                user_id,
+                parent_id,
+                message,
+                entries,
+                now,
+                _normalize_rel_path,
+            )
+            sync_store.materialize_commit(
+                conn,
+                BLOBS_ROOT,
+                _user_dir(user_id),
+                user_id,
+                commit["id"],
+                _normalize_rel_path,
+            )
+            conn.commit()
+            sync_store.delete_blob_files(BLOBS_ROOT, user_id, commit.pop("prunedBlobs", []))
+            return commit
+        finally:
+            conn.close()
+
+
 def delete_user_file(user_id: str, name: str) -> None:
     safe, full = _resolve_user_path(user_id, name)
     if not os.path.isfile(full):
@@ -417,7 +657,7 @@ class AuthHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
             self.send_header("Access-Control-Max-Age", "86400")
 
     def _read_body(self, max_bytes: int) -> bytes:
@@ -480,6 +720,13 @@ class AuthHandler(BaseHTTPRequestHandler):
             path_norm = path.rstrip("/") or "/"
             if path_norm == "/health":
                 self._send(200, {"ok": True, "service": "twigmark-auth"})
+                return
+            if path_norm == "/mcp":
+                self._send(200, mcp_gateway.public_info())
+                return
+            if path_norm == "/api/account/tokens":
+                user = resolve_session(self._bearer())
+                self._send(200, {"ok": True, "tokens": list_mcp_tokens(user["id"])})
                 return
             if path_norm == "/api/auth/me":
                 user = resolve_session(self._bearer())
@@ -577,9 +824,41 @@ class AuthHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self._send_error(ApiError(500, "server_error", str(exc)))
 
+    def _handle_mcp(self) -> None:
+        try:
+            raw = self._read_body(1_000_000)
+            status, payload = mcp_gateway.handle(
+                sys.modules[__name__], self.headers.get("Authorization") or "", raw
+            )
+        except ApiError as err:
+            status = err.status
+            payload = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32001, "message": err.message},
+            }
+        if payload is None:
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self._set_cors()
+            self.end_headers()
+            return
+        if isinstance(payload, dict) and "batch" in payload and isinstance(payload["batch"], list):
+            payload = payload["batch"]
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._set_cors()
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self) -> None:  # noqa: N802
         try:
             path = urlparse(self.path).path.rstrip("/") or "/"
+            if path == "/mcp":
+                self._handle_mcp()
+                return
             data = self._read_json()
             if path == "/api/auth/register":
                 user = register_user(
@@ -597,6 +876,11 @@ class AuthHandler(BaseHTTPRequestHandler):
             if path == "/api/auth/logout":
                 logout_session(self._bearer())
                 self._send(200, {"ok": True})
+                return
+            if path == "/api/account/tokens":
+                user = resolve_session(self._bearer())
+                created = create_mcp_token(user["id"], str(data.get("name") or ""))
+                self._send(201, {"ok": True, **created})
                 return
             if path == "/api/sync/blobs/check":
                 user = resolve_session(self._bearer())
@@ -650,6 +934,9 @@ class AuthHandler(BaseHTTPRequestHandler):
                             _normalize_rel_path,
                         )
                         conn.commit()
+                        sync_store.delete_blob_files(
+                            BLOBS_ROOT, user["id"], commit.pop("prunedBlobs", [])
+                        )
                     finally:
                         conn.close()
                 self._send(201, {"ok": True, "commit": commit})
@@ -687,6 +974,13 @@ class AuthHandler(BaseHTTPRequestHandler):
                         conn.close()
                 self._send(200, {"ok": True, "blob": meta})
                 return
+            if path_norm.startswith("/api/account/file/"):
+                user = resolve_session(self._bearer())
+                name = path_norm[len("/api/account/file/") :]
+                content = self._read_body(MAX_FILE_BYTES)
+                commit = change_account_file(user["id"], name, content, "website upload")
+                self._send(200, {"ok": True, "commit": commit})
+                return
             if not path_norm.startswith("/api/files/"):
                 raise ApiError(404, "not_found", "接口不存在")
             user = resolve_session(self._bearer())
@@ -705,12 +999,26 @@ class AuthHandler(BaseHTTPRequestHandler):
         try:
             path = urlparse(self.path).path
             path_norm = path.rstrip("/") or "/"
+            if path_norm.startswith("/api/account/tokens/"):
+                user = resolve_session(self._bearer())
+                token_id = path_norm[len("/api/account/tokens/") :]
+                revoke_mcp_token(user["id"], token_id)
+                self._send(200, {"ok": True})
+                return
+            if path_norm.startswith("/api/account/file/"):
+                user = resolve_session(self._bearer())
+                name = path_norm[len("/api/account/file/") :]
+                commit = change_account_file(user["id"], name, None, "website delete")
+                self._send(200, {"ok": True, "commit": commit})
+                return
             if not path_norm.startswith("/api/files/"):
                 raise ApiError(404, "not_found", "接口不存在")
             user = resolve_session(self._bearer())
             name = path_norm[len("/api/files/") :]
             delete_user_file(user["id"], name)
             self._send(200, {"ok": True})
+        except sync_store.SyncError as err:
+            self._send_error(ApiError(err.status, err.code, err.message))
         except ApiError as err:
             self._send_error(err)
         except Exception as exc:  # noqa: BLE001

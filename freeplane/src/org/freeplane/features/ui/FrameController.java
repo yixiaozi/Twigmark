@@ -741,30 +741,7 @@ abstract public class FrameController implements ViewController {
 	}
 
 	public void addObjectTypeInfo(Object value) {
-		if (value instanceof FormattedObject) {
-			value = ((FormattedObject) value).getObject();
-		}
-		if (value instanceof String || value instanceof StyleNamedObject) {
-			addStatusInfo(ResourceController.OBJECT_TYPE, null, FrameController.textIcon);
-		}
-		else if (value instanceof FormattedDate) {
-			final FormattedDate fd = (FormattedDate) value;
-			if (fd.containsTime()) {
-				addStatusInfo(ResourceController.OBJECT_TYPE, null, FrameController.dateTimeIcon);
-			}
-			else {
-				addStatusInfo(ResourceController.OBJECT_TYPE, null, FrameController.dateIcon);
-			}
-		}
-		else if (value instanceof Number) {
-			addStatusInfo(ResourceController.OBJECT_TYPE, null, FrameController.numberIcon);
-		}
-		else if (value instanceof URI) {
-			addStatusInfo(ResourceController.OBJECT_TYPE, null, FrameController.linkIcon);
-		}
-		else {
-			addStatusInfo(ResourceController.OBJECT_TYPE, null, null);
-		}
+		// Node type icons (Abc, number, date) stay off the status bar.
 	}
 
 	public static ComboBoxEditor getTextDateTimeEditor() {

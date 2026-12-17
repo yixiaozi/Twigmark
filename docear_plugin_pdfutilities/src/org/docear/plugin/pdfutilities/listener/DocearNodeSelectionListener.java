@@ -2,8 +2,6 @@ package org.docear.plugin.pdfutilities.listener;
 
 import java.util.Map.Entry;
 
-import org.docear.plugin.core.features.DocearMapModelController;
-import org.docear.plugin.core.features.DocearMapModelExtension;
 import org.docear.plugin.pdfutilities.features.DocearNodeMonitoringExtension;
 import org.docear.plugin.pdfutilities.features.DocearNodeMonitoringExtensionController;
 import org.docear.plugin.pdfutilities.features.IAnnotation;
@@ -21,19 +19,7 @@ public class DocearNodeSelectionListener implements INodeSelectionListener {
 		Controller.getCurrentController().getViewController().removeStatus("Docear Extension Info"); //$NON-NLS-1$
 	}
 
-	public void onSelect(NodeModel node) {	
-		DocearMapModelExtension mapExtension = DocearMapModelController.getModel(node.getMap());
-		String mapVersion = ""; //$NON-NLS-1$
-		Controller.getCurrentController().getViewController().removeStatus("DocearMapInfo");
-		if(mapExtension != null){
-			mapVersion = TextUtils.getText("DocearNodeSelectionListener.4") + mapExtension.getVersion();  //$NON-NLS-1$
-		}
-		else{
-			mapVersion = TextUtils.getText("DocearNodeSelectionListener.5");  //$NON-NLS-1$
-		}
-		Controller.getCurrentController().getViewController().addStatusInfo("DocearMapInfo", mapVersion); //$NON-NLS-1$
-		
-		
+	public void onSelect(NodeModel node) {
 		IAnnotation model = AnnotationController.getModel(node, false);
 		
 		if(model != null){

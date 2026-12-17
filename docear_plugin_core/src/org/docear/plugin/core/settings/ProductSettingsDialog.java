@@ -1,21 +1,35 @@
 package org.docear.plugin.core.settings;
 
 import java.awt.BorderLayout;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.awt.Frame;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -31,16 +45,24 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.JTextArea;
 
 import org.docear.plugin.core.auth.TwigmarkAuthClient;
+import org.docear.plugin.core.auth.TwigmarkSyncActivity;
+import org.docear.plugin.core.auth.TwigmarkSyncSnapshot;
 import org.docear.plugin.core.eagle.EagleConfig;
 import org.docear.plugin.core.eagle.EagleItemIndex;
+import org.docear.plugin.core.todoist.TodoistConfig;
+import org.docear.plugin.core.todoist.TodoistSettingsAction;
 import org.freeplane.core.resources.ResourceController;
+import org.freeplane.core.ui.AFreeplaneAction;
 import org.freeplane.core.ui.theme.DocearUiTheme;
 import org.freeplane.core.util.MindMapDataRootResolver;
 import org.freeplane.core.util.MindMapFileIdentity;
 import org.freeplane.core.util.TextUtils;
+import org.freeplane.features.encrypt.EncryptionConfig;
 import org.freeplane.features.mode.Controller;
 import org.freeplane.view.swing.features.finance.FinanceLedgerService;
 import org.freeplane.view.swing.features.git.GitConfig;
+import org.freeplane.view.swing.features.pomodoro.TimelineSyncService;
+import org.freeplane.view.swing.features.pomodoro.TimelineSyncSettings;
 
 /**
  * Product settings hub: working directory + MCP / Git / Finance / QuickCapture / Eagle.
@@ -82,7 +104,56 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JTextField accountApiBaseField = new JTextField(28);
 	private final JTextField accountUserField = new JTextField(20);
 	private final JPasswordField accountPasswordField = new JPasswordField(20);
+	private final JLabel accountIdentityLabel = DocearUiTheme.titleLabel(" ");
 	private final JLabel accountStatusLabel = DocearUiTheme.mutedLabel(" ");
+	private final JTextArea accountLogArea = new JTextArea(8, 42);
+	private JPanel accountLoginBox;
+	private JLabel accountHintLabel;
+	private JButton accountLoginButton;
+	private JButton accountLogoutButton;
+	private JButton accountSwitchButton;
+	private boolean accountEditingLogin;
+	private final List accountLocalLog = new ArrayList();
+	private final List accountServerLog = new ArrayList();
+	private JButton accountPushButton;
+	private JButton accountPullButton;
+	private boolean accountSyncing;
+	private final TwigmarkSyncActivity.Listener accountActivityListener = new TwigmarkSyncActivity.Listener() {
+		public void changed() {
+			if (!isDisplayable()) {
+				return;
+			}
+			accountStatusLabel.setText(TwigmarkSyncActivity.currentText());
+			final boolean busy = TwigmarkSyncActivity.isRunning();
+			if (accountPushButton != null) {
+				accountPushButton.setEnabled(TwigmarkAuthClient.isSignedIn() && !busy);
+			}
+			if (accountPullButton != null) {
+				accountPullButton.setEnabled(TwigmarkAuthClient.isSignedIn() && !busy);
+			}
+			renderAccountLog();
+		}
+	};
+	private final JCheckBox timelineEnabled = new JCheckBox();
+	private final JCheckBox timelineAuto = new JCheckBox();
+	private final JCheckBox timelinePrivate = new JCheckBox();
+	private final JTextField timelineUrlField = new JTextField(28);
+	private final JTextField timelineUserField = new JTextField(20);
+	private final JPasswordField timelinePasswordField = new JPasswordField(20);
+	private final JTextField timelineMachineField = new JTextField(20);
+	private final JTextField timelineSoftwareField = new JTextField(20);
+	private final JTextField timelineTagField = new JTextField(20);
+	private final JLabel timelineDeviceLabel = DocearUiTheme.mutedLabel(" ");
+	private final JLabel timelineStatus = DocearUiTheme.mutedLabel(" ");
+	private JButton timelineSyncButton;
+	private final JPasswordField todoistTokenField = new JPasswordField(28);
+	private final JTextField todoistProjectField = new JTextField(28);
+	private final JTextField todoistProjectIdField = new JTextField(28);
+	private final JTextField todoistImportField = new JTextField(28);
+	private final JCheckBox todoistAuto = new JCheckBox();
+	private final JSpinner todoistInterval = new JSpinner(new SpinnerNumberModel(15, 1, 120, 1));
+	private final JPasswordField encryptPasswordField = new JPasswordField(28);
+	private final JPasswordField encryptConfirmField = new JPasswordField(28);
 	private boolean saved;
 
 	private ProductSettingsDialog(final Frame owner, final boolean firstRun) {
@@ -101,14 +172,19 @@ public final class ProductSettingsDialog extends JDialog {
 		root.add(intro, BorderLayout.NORTH);
 
 		final JTabbedPane tabs = new JTabbedPane();
-		tabs.setFont(DocearUiTheme.font(12f, java.awt.Font.BOLD));
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.working_dir"), buildWorkingDirTab());
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.account"), buildAccountTab());
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.mcp"), buildMcpTab());
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.git"), buildGitTab());
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.finance"), buildFinanceTab());
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.quickcapture"), buildQuickCaptureTab());
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.eagle"), buildEagleTab());
+		tabs.setFont(DocearUiTheme.font(12f, Font.BOLD));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.working_dir"), tabPage(buildWorkingDirTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.account"), tabPage(buildAccountTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.mcp"), tabPage(buildMcpTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.git"), tabPage(buildGitTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.finance"), tabPage(buildFinanceTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.timeline"), tabPage(buildTimelineTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.quickcapture"), tabPage(buildQuickCaptureTab()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.eagle"), tabPage(buildEagleTab()));
+		tabs.addTab(TextUtils.getText("todoist.settings.title"), tabPage(buildTodoistSection()));
+		tabs.addTab(TextUtils.getText("encryption.settings.title"), tabPage(buildEncryptionSection()));
+		tabs.addTab(TextUtils.getText("ProductSettingsAction.section.preferences"), tabPage(buildPreferencesSection()));
+		tabs.setPreferredSize(new Dimension(760, 640));
 		root.add(tabs, BorderLayout.CENTER);
 
 		final JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
@@ -136,8 +212,15 @@ public final class ProductSettingsDialog extends JDialog {
 
 		add(root);
 		loadValues();
+		TwigmarkSyncActivity.installStatusBar();
+		TwigmarkSyncActivity.addListener(accountActivityListener);
+		addWindowListener(new WindowAdapter() {
+			public void windowClosed(final WindowEvent e) {
+				TwigmarkSyncActivity.removeListener(accountActivityListener);
+			}
+		});
 		pack();
-		setMinimumSize(getPreferredSize());
+		setMinimumSize(new Dimension(680, 480));
 		setLocationRelativeTo(owner);
 	}
 
@@ -148,78 +231,232 @@ public final class ProductSettingsDialog extends JDialog {
 		return dialog.saved;
 	}
 
+	private JComponent tabPage(final JComponent body) {
+		final JPanel wrap = new JPanel(new BorderLayout());
+		DocearUiTheme.styleCanvas(wrap);
+		wrap.add(body, BorderLayout.NORTH);
+		final JScrollPane scroll = new JScrollPane(wrap);
+		scroll.setBorder(null);
+		scroll.getViewport().setOpaque(false);
+		scroll.setOpaque(false);
+		scroll.getVerticalScrollBar().setUnitIncrement(16);
+		return scroll;
+	}
+
+	private JPanel buildTodoistSection() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		int row = 0;
+		addLabel(panel, c, row, TextUtils.getText("todoist.settings.token"));
+		c.gridx = 1;
+		c.gridy = row;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(todoistTokenField, c);
+		row++;
+		addLabel(panel, c, row, TextUtils.getText("todoist.settings.project"));
+		c.gridx = 1;
+		c.gridy = row;
+		panel.add(todoistProjectField, c);
+		row++;
+		addLabel(panel, c, row, TextUtils.getText("todoist.settings.project_id"));
+		c.gridx = 1;
+		c.gridy = row;
+		panel.add(todoistProjectIdField, c);
+		row++;
+		addLabel(panel, c, row, TextUtils.getText("todoist.settings.import_target"));
+		final JPanel importRow = new JPanel(new BorderLayout(6, 0));
+		importRow.setOpaque(false);
+		importRow.add(todoistImportField, BorderLayout.CENTER);
+		final JButton browse = DocearUiTheme.softButton(TextUtils.getText("browse"));
+		browse.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				final File selected = TodoistSettingsAction.chooseImportTarget(ProductSettingsDialog.this,
+				        todoistImportField.getText());
+				if (selected != null) {
+					todoistImportField.setText(selected.getAbsolutePath());
+				}
+			}
+		});
+		importRow.add(browse, BorderLayout.EAST);
+		c.gridx = 1;
+		c.gridy = row;
+		panel.add(importRow, c);
+		row++;
+		todoistAuto.setText(TextUtils.getText("todoist.settings.auto_sync"));
+		todoistAuto.setOpaque(false);
+		addCheck(panel, c, row, todoistAuto);
+		row++;
+		addLabel(panel, c, row, TextUtils.getText("todoist.settings.auto_sync_interval"));
+		c.gridx = 1;
+		c.gridy = row;
+		c.fill = GridBagConstraints.NONE;
+		panel.add(todoistInterval, c);
+		row++;
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("todoist.settings.hint")), c);
+		return panel;
+	}
+
+	private JPanel buildEncryptionSection() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		addLabel(panel, c, 0, TextUtils.getText("encryption.settings.password"));
+		c.gridx = 1;
+		c.gridy = 0;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(encryptPasswordField, c);
+		addLabel(panel, c, 1, TextUtils.getText("encryption.settings.confirm"));
+		c.gridx = 1;
+		c.gridy = 1;
+		panel.add(encryptConfirmField, c);
+		c.gridx = 0;
+		c.gridy = 2;
+		c.gridwidth = 3;
+		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("encryption.settings.hint")), c);
+		return panel;
+	}
+
+	private JPanel buildPreferencesSection() {
+		final JPanel panel = formPanel();
+		panel.setLayout(new BorderLayout(0, 8));
+		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.preferences.hint")),
+		        BorderLayout.NORTH);
+		final JButton open = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.preferences.open"));
+		open.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				final AFreeplaneAction action = Controller.getCurrentModeController().getAction("PropertyAction");
+				if (action != null) {
+					action.actionPerformed(new ActionEvent(open, ActionEvent.ACTION_PERFORMED, ""));
+				}
+			}
+		});
+		final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+		row.setOpaque(false);
+		row.add(open);
+		panel.add(row, BorderLayout.SOUTH);
+		return panel;
+	}
+
 	private JPanel buildAccountTab() {
 		final JPanel panel = formPanel();
 		final GridBagConstraints c = baseConstraints();
 		int row = 0;
 
-		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.api_base"));
-		c.gridx = 1;
+		c.gridx = 0;
 		c.gridy = row;
+		c.gridwidth = 3;
 		c.weightx = 1;
-		panel.add(accountApiBaseField, c);
-		row++;
-
-		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.username"));
-		c.gridx = 1;
-		c.gridy = row;
-		panel.add(accountUserField, c);
-		row++;
-
-		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.password"));
-		c.gridx = 1;
-		c.gridy = row;
-		panel.add(accountPasswordField, c);
+		panel.add(accountIdentityLabel, c);
 		row++;
 
 		c.gridx = 0;
 		c.gridy = row;
 		c.gridwidth = 3;
-		c.weightx = 1;
-		accountStatusLabel.setText(accountStatusText());
 		panel.add(accountStatusLabel, c);
+		row++;
+
+		accountLoginBox = formPanel();
+		final GridBagConstraints loginConstraints = baseConstraints();
+		addLabel(accountLoginBox, loginConstraints, 0, TextUtils.getText("ProductSettingsAction.account.api_base"));
+		loginConstraints.gridx = 1;
+		loginConstraints.gridy = 0;
+		loginConstraints.weightx = 1;
+		accountLoginBox.add(accountApiBaseField, loginConstraints);
+		addLabel(accountLoginBox, loginConstraints, 1, TextUtils.getText("ProductSettingsAction.account.username"));
+		loginConstraints.gridx = 1;
+		loginConstraints.gridy = 1;
+		accountLoginBox.add(accountUserField, loginConstraints);
+		addLabel(accountLoginBox, loginConstraints, 2, TextUtils.getText("ProductSettingsAction.account.password"));
+		loginConstraints.gridx = 1;
+		loginConstraints.gridy = 2;
+		accountLoginBox.add(accountPasswordField, loginConstraints);
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(accountLoginBox, c);
 		row++;
 
 		final JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
 		actions.setOpaque(false);
-		final JButton login = DocearUiTheme.primaryButton(TextUtils.getText("ProductSettingsAction.account.login"));
-		final JButton logout = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.logout"));
-		final JButton syncPush = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_push"));
-		final JButton syncPull = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_pull"));
-		login.addActionListener(new ActionListener() {
+		accountLoginButton = DocearUiTheme.primaryButton(TextUtils.getText("ProductSettingsAction.account.login"));
+		accountLogoutButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.logout"));
+		accountSwitchButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.switch"));
+		accountPushButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_push"));
+		accountPullButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_pull"));
+		final JButton syncRefresh = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_refresh"));
+		accountLoginButton.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				doAccountLogin();
 			}
 		});
-		logout.addActionListener(new ActionListener() {
+		accountLogoutButton.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				doAccountLogout();
 			}
 		});
-		syncPush.addActionListener(new ActionListener() {
+		accountSwitchButton.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				accountEditingLogin = true;
+				accountPasswordField.setText("");
+				refreshAccountChrome();
+			}
+		});
+		accountPushButton.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				doAccountSyncPush();
 			}
 		});
-		syncPull.addActionListener(new ActionListener() {
+		accountPullButton.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				doAccountSyncPull();
 			}
 		});
-		actions.add(login);
-		actions.add(logout);
-		actions.add(syncPush);
-		actions.add(syncPull);
+		syncRefresh.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				refreshAccountServerLog();
+			}
+		});
+		actions.add(accountLoginButton);
+		actions.add(accountSwitchButton);
+		actions.add(accountLogoutButton);
+		actions.add(accountPushButton);
+		actions.add(accountPullButton);
+		actions.add(syncRefresh);
 		c.gridx = 0;
 		c.gridy = row;
 		c.gridwidth = 3;
+		c.fill = GridBagConstraints.NONE;
 		panel.add(actions, c);
 		row++;
 
+		accountHintLabel = DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.account.hint"));
 		c.gridx = 0;
 		c.gridy = row;
 		c.gridwidth = 3;
-		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.account.hint")), c);
+		panel.add(accountHintLabel, c);
+		row++;
+
+		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.sync_log"));
+		row++;
+		accountLogArea.setEditable(false);
+		accountLogArea.setLineWrap(true);
+		accountLogArea.setWrapStyleWord(true);
+		accountLogArea.setFont(DocearUiTheme.font(12f));
+		final JScrollPane logScroll = new JScrollPane(accountLogArea);
+		logScroll.setPreferredSize(new Dimension(520, 320));
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.BOTH;
+		panel.add(logScroll, c);
+		loadAccountLog();
+		refreshAccountServerLog();
 		return panel;
 	}
 
@@ -233,12 +470,10 @@ public final class ProductSettingsDialog extends JDialog {
 			return;
 		}
 		try {
-			final TwigmarkAuthClient.AuthResult result = new TwigmarkAuthClient().login(user, password);
+			new TwigmarkAuthClient().login(user, password);
 			accountPasswordField.setText("");
-			accountStatusLabel.setText(accountStatusText());
-			JOptionPane.showMessageDialog(this,
-			        TextUtils.format("ProductSettingsAction.account.login_ok", result.username), getTitle(),
-			        JOptionPane.INFORMATION_MESSAGE);
+			accountEditingLogin = false;
+			refreshAccountChrome();
 		}
 		catch (Exception ex) {
 			JOptionPane.showMessageDialog(this, ex.getMessage(), getTitle(), JOptionPane.ERROR_MESSAGE);
@@ -252,7 +487,8 @@ public final class ProductSettingsDialog extends JDialog {
 		catch (Exception ex) {
 			TwigmarkAuthClient.clearSession();
 		}
-		accountStatusLabel.setText(accountStatusText());
+		accountEditingLogin = true;
+		refreshAccountChrome();
 	}
 
 	private void doAccountSyncPush() {
@@ -261,33 +497,59 @@ public final class ProductSettingsDialog extends JDialog {
 			        getTitle(), JOptionPane.WARNING_MESSAGE);
 			return;
 		}
+		if (TwigmarkSyncActivity.isRunning()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.sync_busy"),
+			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
+			return;
+		}
 		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
 		final File root = MindMapDataRootResolver.getWorkingDirectory();
-		accountStatusLabel.setText(TextUtils.getText("ProductSettingsAction.account.sync_running"));
+		TwigmarkSyncActivity.installStatusBar();
+		setAccountSyncing(true);
+		showAccountProgress("scan", 0, 0, "");
 		final ProductSettingsDialog dialog = this;
 		new Thread(new Runnable() {
 			public void run() {
 				try {
 					final TwigmarkAuthClient.SyncResult result = new TwigmarkAuthClient().pushCommit(root,
-					        "desktop push");
+					        "desktop push", 					        new TwigmarkAuthClient.SyncProgress() {
+						        public void onProgress(final String stage, final int done, final int total,
+						                final String detail) {
+							        showAccountProgress(stage, done, total, detail);
+						        }
+					        });
+					final String commit = result.commitId == null ? "-"
+					        : result.commitId.substring(0, Math.min(8, result.commitId.length()));
+					final String pushed = TextUtils.format("ProductSettingsAction.account.log_push_ok",
+					        Integer.valueOf(result.entryCount), Integer.valueOf(result.blobsUploaded), commit);
+					final String line = result.skipped > 0
+					        ? pushed + TextUtils.format("ProductSettingsAction.account.log_skipped",
+					                Integer.valueOf(result.skipped))
+					        : pushed;
+					TwigmarkSyncSnapshot.remember(root);
 					javax.swing.SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
-							accountStatusLabel.setText(accountStatusText());
-							JOptionPane.showMessageDialog(dialog,
-							        TextUtils.format("ProductSettingsAction.account.sync_push_ok",
-							                Integer.valueOf(result.entryCount), root.getAbsolutePath())
-							                + " (blobs↑" + result.blobsUploaded + ", commit "
-							                + (result.commitId == null ? "-" : result.commitId.substring(0, 8))
-							                + ")",
-							        dialog.getTitle(), JOptionPane.INFORMATION_MESSAGE);
+							rememberAccountLog(line);
+							TwigmarkSyncActivity.finish(line);
+							setAccountSyncing(false);
+							refreshAccountChrome();
+							refreshAccountServerLog();
 						}
 					});
 				}
-				catch (final Exception ex) {
+				catch (final Throwable ex) {
+					final String line = TextUtils.format("ProductSettingsAction.account.log_fail",
+					        ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
 					javax.swing.SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
-							accountStatusLabel.setText(accountStatusText());
-							JOptionPane.showMessageDialog(dialog, ex.getMessage(), dialog.getTitle(),
+							rememberAccountLog(line);
+							TwigmarkSyncActivity.finish(line);
+							setAccountSyncing(false);
+							refreshAccountChrome();
+							final java.awt.Component owner = dialog.isDisplayable() ? (java.awt.Component) dialog
+							        : org.freeplane.features.mode.Controller.getCurrentController().getViewController()
+							                .getFrame();
+							JOptionPane.showMessageDialog(owner, ex.getMessage(), dialog.getTitle(),
 							        JOptionPane.ERROR_MESSAGE);
 						}
 					});
@@ -302,30 +564,53 @@ public final class ProductSettingsDialog extends JDialog {
 			        getTitle(), JOptionPane.WARNING_MESSAGE);
 			return;
 		}
+		if (TwigmarkSyncActivity.isRunning()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.account.sync_busy"),
+			        getTitle(), JOptionPane.INFORMATION_MESSAGE);
+			return;
+		}
 		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
 		final File root = MindMapDataRootResolver.getWorkingDirectory();
-		accountStatusLabel.setText(TextUtils.getText("ProductSettingsAction.account.sync_running"));
+		TwigmarkSyncActivity.installStatusBar();
+		setAccountSyncing(true);
+		showAccountProgress("pull", 0, 0, "");
 		final ProductSettingsDialog dialog = this;
 		new Thread(new Runnable() {
 			public void run() {
 				try {
-					final TwigmarkAuthClient.SyncResult result = new TwigmarkAuthClient().pullCommit(root);
+					final TwigmarkAuthClient.SyncResult result = new TwigmarkAuthClient().pullCommit(root,
+					        new TwigmarkAuthClient.SyncProgress() {
+						        public void onProgress(final String stage, final int done, final int total,
+						                final String detail) {
+							        showAccountProgress(stage, done, total, detail);
+						        }
+					        });
+					final String line = TextUtils.format("ProductSettingsAction.account.log_pull_ok",
+					        Integer.valueOf(result.entryCount), Integer.valueOf(result.blobsDownloaded));
+					TwigmarkSyncSnapshot.remember(root);
 					javax.swing.SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
-							accountStatusLabel.setText(accountStatusText());
-							JOptionPane.showMessageDialog(dialog,
-							        TextUtils.format("ProductSettingsAction.account.sync_pull_ok",
-							                Integer.valueOf(result.entryCount), root.getAbsolutePath())
-							                + " (blobs↓" + result.blobsDownloaded + ")",
-							        dialog.getTitle(), JOptionPane.INFORMATION_MESSAGE);
+							rememberAccountLog(line);
+							TwigmarkSyncActivity.finish(line);
+							setAccountSyncing(false);
+							refreshAccountChrome();
+							refreshAccountServerLog();
 						}
 					});
 				}
-				catch (final Exception ex) {
+				catch (final Throwable ex) {
+					final String line = TextUtils.format("ProductSettingsAction.account.log_fail",
+					        ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
 					javax.swing.SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
-							accountStatusLabel.setText(accountStatusText());
-							JOptionPane.showMessageDialog(dialog, ex.getMessage(), dialog.getTitle(),
+							rememberAccountLog(line);
+							TwigmarkSyncActivity.finish(line);
+							setAccountSyncing(false);
+							refreshAccountChrome();
+							final java.awt.Component owner = dialog.isDisplayable() ? (java.awt.Component) dialog
+							        : org.freeplane.features.mode.Controller.getCurrentController().getViewController()
+							                .getFrame();
+							JOptionPane.showMessageDialog(owner, ex.getMessage(), dialog.getTitle(),
 							        JOptionPane.ERROR_MESSAGE);
 						}
 					});
@@ -334,12 +619,235 @@ public final class ProductSettingsDialog extends JDialog {
 		}, "twigmark-sync-pull").start();
 	}
 
-	private static String accountStatusText() {
-		if (TwigmarkAuthClient.isSignedIn()) {
-			return TextUtils.format("ProductSettingsAction.account.status_signed_in",
-			        TwigmarkAuthClient.currentUsername());
+	private static String accountIdentityText() {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			return TextUtils.getText("ProductSettingsAction.account.status_signed_out");
 		}
-		return TextUtils.getText("ProductSettingsAction.account.status_signed_out");
+		final String name = TwigmarkAuthClient.currentUsername();
+		final String email = TwigmarkAuthClient.currentEmail();
+		if (email.length() > 0 && !email.equalsIgnoreCase(name)) {
+			return TextUtils.format("ProductSettingsAction.account.signed_in_detail", name, email);
+		}
+		return TextUtils.format("ProductSettingsAction.account.status_signed_in", name);
+	}
+
+	private void refreshAccountChrome() {
+		final boolean signedIn = TwigmarkAuthClient.isSignedIn();
+		accountIdentityLabel.setText(accountIdentityText());
+		final boolean showLogin = !signedIn || accountEditingLogin;
+		if (accountLoginBox != null) {
+			accountLoginBox.setVisible(showLogin);
+		}
+		if (accountHintLabel != null) {
+			accountHintLabel.setVisible(!signedIn);
+		}
+		if (accountLoginButton != null) {
+			accountLoginButton.setVisible(showLogin);
+		}
+		if (accountSwitchButton != null) {
+			accountSwitchButton.setVisible(signedIn && !accountEditingLogin);
+		}
+		if (accountLogoutButton != null) {
+			accountLogoutButton.setVisible(signedIn);
+		}
+		final boolean busy = TwigmarkSyncActivity.isRunning();
+		if (accountPushButton != null) {
+			accountPushButton.setVisible(signedIn);
+			accountPushButton.setEnabled(signedIn && !busy);
+		}
+		if (accountPullButton != null) {
+			accountPullButton.setVisible(signedIn);
+			accountPullButton.setEnabled(signedIn && !busy);
+		}
+		if (busy) {
+			accountStatusLabel.setText(TwigmarkSyncActivity.currentText());
+		}
+		else if (TwigmarkSyncActivity.currentText().length() > 0) {
+			accountStatusLabel.setText(TwigmarkSyncActivity.currentText());
+		}
+		else {
+			accountStatusLabel.setText(signedIn ? TextUtils.getText("ProductSettingsAction.account.idle") : " ");
+		}
+		revalidate();
+		repaint();
+	}
+
+	private void setAccountSyncing(final boolean syncing) {
+		accountSyncing = syncing;
+		if (accountPushButton != null) {
+			accountPushButton.setEnabled(!syncing);
+		}
+		if (accountPullButton != null) {
+			accountPullButton.setEnabled(!syncing);
+		}
+	}
+
+	private void showAccountProgress(final String stage, final int done, final int total, final String detail) {
+		final String name = detail == null ? "" : detail;
+		final String text;
+		if ("scan".equals(stage)) {
+			text = TextUtils.format("ProductSettingsAction.account.sync_progress_scan", Integer.valueOf(done),
+			        Integer.valueOf(total), name);
+		}
+		else if ("upload".equals(stage)) {
+			text = TextUtils.format("ProductSettingsAction.account.sync_progress_upload", Integer.valueOf(done),
+			        Integer.valueOf(total), name);
+		}
+		else if ("commit".equals(stage)) {
+			text = TextUtils.getText("ProductSettingsAction.account.sync_progress_commit");
+		}
+		else if ("download".equals(stage)) {
+			text = TextUtils.format("ProductSettingsAction.account.sync_progress_download", Integer.valueOf(done),
+			        Integer.valueOf(total), name);
+		}
+		else {
+			text = TextUtils.getText("ProductSettingsAction.account.sync_progress_pull");
+		}
+		if (TwigmarkSyncActivity.isRunning()) {
+			TwigmarkSyncActivity.progress(text);
+		}
+		else {
+			TwigmarkSyncActivity.begin(text);
+		}
+		javax.swing.SwingUtilities.invokeLater(new Runnable() {
+			public void run() {
+				accountStatusLabel.setText(text);
+			}
+		});
+	}
+
+	private void rememberAccountLog(final String line) {
+		final String stamped = new SimpleDateFormat("MM-dd HH:mm").format(new Date()) + "  " + line;
+		accountLocalLog.add(0, stamped);
+		while (accountLocalLog.size() > 40) {
+			accountLocalLog.remove(accountLocalLog.size() - 1);
+		}
+		saveAccountLog();
+		renderAccountLog();
+	}
+
+	private void renderAccountLog() {
+		final StringBuilder sb = new StringBuilder();
+		if (TwigmarkSyncActivity.isRunning()) {
+			sb.append(TwigmarkSyncActivity.currentText());
+			final List live = TwigmarkSyncActivity.recentLines();
+			for (int i = 0; i < live.size(); i++) {
+				final String line = String.valueOf(live.get(i));
+				if (line.equals(TwigmarkSyncActivity.currentText())) {
+					continue;
+				}
+				sb.append('\n').append(line);
+			}
+			if (!accountLocalLog.isEmpty() || !accountServerLog.isEmpty()) {
+				sb.append("\n\n");
+			}
+		}
+		if (accountLocalLog.isEmpty() && !TwigmarkSyncActivity.isRunning()) {
+			sb.append(TextUtils.getText("ProductSettingsAction.account.sync_empty"));
+		}
+		else {
+			for (int i = 0; i < accountLocalLog.size(); i++) {
+				if (i > 0) {
+					sb.append('\n');
+				}
+				sb.append(accountLocalLog.get(i));
+			}
+		}
+		if (!accountServerLog.isEmpty()) {
+			sb.append("\n\n").append(TextUtils.getText("ProductSettingsAction.account.sync_server")).append('\n');
+			for (int i = 0; i < accountServerLog.size(); i++) {
+				if (i > 0) {
+					sb.append('\n');
+				}
+				sb.append(accountServerLog.get(i));
+			}
+		}
+		accountLogArea.setText(sb.toString());
+		accountLogArea.setCaretPosition(0);
+	}
+
+	private File accountLogFile() {
+		return new File(MindMapDataRootResolver.getApplicationConfigDirectory(), "twigmark-sync.log");
+	}
+
+	private void loadAccountLog() {
+		accountLocalLog.clear();
+		final File file = accountLogFile();
+		if (file.isFile()) {
+			try {
+				final BufferedReader reader = new BufferedReader(
+				        new InputStreamReader(new FileInputStream(file), "UTF-8"));
+				try {
+					String line;
+					while ((line = reader.readLine()) != null && accountLocalLog.size() < 40) {
+						if (line.trim().length() > 0) {
+							accountLocalLog.add(line);
+						}
+					}
+				}
+				finally {
+					reader.close();
+				}
+			}
+			catch (Exception ignore) {
+			}
+		}
+		renderAccountLog();
+	}
+
+	private void saveAccountLog() {
+		final File file = accountLogFile();
+		try {
+			final File parent = file.getParentFile();
+			if (parent != null && !parent.exists()) {
+				parent.mkdirs();
+			}
+			final OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+			try {
+				for (int i = 0; i < accountLocalLog.size(); i++) {
+					writer.write(String.valueOf(accountLocalLog.get(i)));
+					writer.write('\n');
+				}
+			}
+			finally {
+				writer.close();
+			}
+		}
+		catch (Exception ignore) {
+		}
+	}
+
+	private void refreshAccountServerLog() {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			accountServerLog.clear();
+			renderAccountLog();
+			return;
+		}
+		new Thread(new Runnable() {
+			public void run() {
+				try {
+					final List items = new TwigmarkAuthClient().fetchHistory(20);
+					final List lines = new ArrayList();
+					final SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm");
+					for (int i = 0; i < items.size(); i++) {
+						final TwigmarkAuthClient.HistoryItem item = (TwigmarkAuthClient.HistoryItem) items.get(i);
+						final String when = item.createdAt <= 0 ? ""
+						        : fmt.format(new Date(item.createdAt * 1000L));
+						final String id = item.id == null ? "" : item.id.substring(0, Math.min(8, item.id.length()));
+						lines.add(when + "  " + item.message + "  " + item.entryCount + "  " + id);
+					}
+					javax.swing.SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							accountServerLog.clear();
+							accountServerLog.addAll(lines);
+							renderAccountLog();
+						}
+					});
+				}
+				catch (Exception ignore) {
+				}
+			}
+		}, "twigmark-sync-history").start();
 	}
 
 	private JPanel buildWorkingDirTab() {
@@ -558,16 +1066,7 @@ public final class ProductSettingsDialog extends JDialog {
 		statusActions.add(openAudit);
 		statusCard.add(statusActions, BorderLayout.SOUTH);
 		panel.add(statusCard, c);
-
-		final JScrollPane scroll = new JScrollPane(panel);
-		scroll.setBorder(BorderFactory.createEmptyBorder());
-		scroll.setOpaque(false);
-		scroll.getViewport().setOpaque(false);
-		scroll.setPreferredSize(new Dimension(560, 420));
-		final JPanel wrap = new JPanel(new BorderLayout());
-		wrap.setOpaque(false);
-		wrap.add(scroll, BorderLayout.CENTER);
-		return wrap;
+		return panel;
 	}
 
 	private JPanel buildGitTab() {
@@ -606,6 +1105,183 @@ public final class ProductSettingsDialog extends JDialog {
 		c.gridwidth = 3;
 		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.finance.hint")), c);
 		return panel;
+	}
+
+	private JPanel buildTimelineTab() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		timelineEnabled.setText(TextUtils.getText("ProductSettingsAction.timeline.enabled"));
+		timelineAuto.setText(TextUtils.getText("ProductSettingsAction.timeline.auto"));
+		timelinePrivate.setText(TextUtils.getText("ProductSettingsAction.timeline.private"));
+		int row = 0;
+		addCheck(panel, c, row++, timelineEnabled);
+		addCheck(panel, c, row++, timelineAuto);
+		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.url"), timelineUrlField);
+		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.username"), timelineUserField);
+		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.password"),
+		        timelinePasswordField);
+		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.machine"),
+		        timelineMachineField);
+		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.software"),
+		        timelineSoftwareField);
+		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.tag"), timelineTagField);
+		addCheck(panel, c, row++, timelinePrivate);
+		c.gridx = 0;
+		c.gridy = row++;
+		c.gridwidth = 2;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(timelineDeviceLabel, c);
+		c.gridy = row++;
+		final JLabel hint = DocearUiTheme.mutedLabel("<html><body style='width:420px'>"
+		        + TextUtils.getText("ProductSettingsAction.timeline.hint") + "</body></html>");
+		panel.add(hint, c);
+		c.gridy = row++;
+		c.fill = GridBagConstraints.NONE;
+		timelineSyncButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.timeline.sync_now"));
+		timelineSyncButton.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				syncTimelineNow();
+			}
+		});
+		panel.add(timelineSyncButton, c);
+		c.gridy = row;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(timelineStatus, c);
+		timelineSoftwareField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+			public void insertUpdate(javax.swing.event.DocumentEvent e) {
+				refreshTimelineDeviceLabel();
+			}
+
+			public void removeUpdate(javax.swing.event.DocumentEvent e) {
+				refreshTimelineDeviceLabel();
+			}
+
+			public void changedUpdate(javax.swing.event.DocumentEvent e) {
+				refreshTimelineDeviceLabel();
+			}
+		});
+		final JScrollPane scroll = new JScrollPane(panel);
+		scroll.setBorder(BorderFactory.createEmptyBorder());
+		scroll.setOpaque(false);
+		scroll.getViewport().setOpaque(false);
+		scroll.setPreferredSize(new Dimension(560, 420));
+		final JPanel wrap = new JPanel(new BorderLayout());
+		wrap.setOpaque(false);
+		wrap.add(scroll, BorderLayout.CENTER);
+		return wrap;
+	}
+
+	private static void addTimelineField(final JPanel panel, final GridBagConstraints c, final int row,
+	        final String label, final java.awt.Component field) {
+		addLabel(panel, c, row, label);
+		c.gridx = 1;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(field, c);
+	}
+
+	private void loadTimelineForm() {
+		final TimelineSyncSettings settings = TimelineSyncSettings.load();
+		timelineEnabled.setSelected(settings.enabled);
+		timelineAuto.setSelected(settings.auto);
+		timelineUrlField.setText(settings.url);
+		timelineUserField.setText(settings.username);
+		timelinePasswordField.setText(settings.password);
+		timelineMachineField.setText(settings.machineName);
+		timelineSoftwareField.setText(settings.softwareName);
+		timelineTagField.setText(settings.tag);
+		timelinePrivate.setSelected(settings.markPrivate);
+		refreshTimelineDeviceLabel();
+		timelineStatus.setText(" ");
+	}
+
+	private TimelineSyncSettings readTimelineForm() {
+		final TimelineSyncSettings settings = TimelineSyncSettings.editable();
+		settings.enabled = timelineEnabled.isSelected();
+		settings.auto = timelineAuto.isSelected();
+		settings.url = timelineUrlField.getText() == null ? "" : timelineUrlField.getText().trim();
+		settings.username = timelineUserField.getText() == null ? "" : timelineUserField.getText().trim();
+		settings.password = passwordValue(timelinePasswordField);
+		settings.machineName = timelineMachineField.getText() == null ? "" : timelineMachineField.getText().trim();
+		settings.softwareName = timelineSoftwareField.getText() == null ? "" : timelineSoftwareField.getText().trim();
+		settings.tag = timelineTagField.getText() == null ? "" : timelineTagField.getText().trim();
+		settings.markPrivate = timelinePrivate.isSelected();
+		return settings;
+	}
+
+	private boolean timelineLoginReady() {
+		final String url = timelineUrlField.getText() == null ? "" : timelineUrlField.getText().trim();
+		final String username = timelineUserField.getText() == null ? "" : timelineUserField.getText().trim();
+		return (url.startsWith("http://") || url.startsWith("https://")) && username.length() > 0
+		        && passwordValue(timelinePasswordField).length() > 0;
+	}
+
+	private void saveTimelineForm() {
+		readTimelineForm().save();
+		final TimelineSyncSettings settings = TimelineSyncSettings.load();
+		if (settings.enabled && settings.auto) {
+			TimelineSyncService.schedule();
+		}
+	}
+
+	private void refreshTimelineDeviceLabel() {
+		String software = timelineSoftwareField.getText() == null ? "" : timelineSoftwareField.getText().trim();
+		if (software.length() == 0) {
+			software = TimelineSyncSettings.DEFAULT_SOFTWARE;
+		}
+		timelineDeviceLabel.setText(TextUtils.format("ProductSettingsAction.timeline.device_preview", software));
+	}
+
+	private void syncTimelineNow() {
+		if (!timelineEnabled.isSelected()) {
+			timelineStatus.setText(TextUtils.getText("ProductSettingsAction.timeline.disabled"));
+			return;
+		}
+		if (!timelineLoginReady()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.timeline.need_login"),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		readTimelineForm().save();
+		if (timelineSyncButton != null) {
+			timelineSyncButton.setEnabled(false);
+		}
+		timelineStatus.setText(TextUtils.getText("ProductSettingsAction.timeline.working"));
+		TimelineSyncService.syncNowAsync(new TimelineSyncService.Listener() {
+			public void finished(final TimelineSyncService.Result result) {
+				if (!isDisplayable()) {
+					return;
+				}
+				if (timelineSyncButton != null) {
+					timelineSyncButton.setEnabled(true);
+				}
+				if (!result.ok) {
+					timelineStatus.setText(TextUtils.format("ProductSettingsAction.timeline.failed",
+					        timelineErrorText(result.error)));
+				}
+				else if (result.total == 0) {
+					timelineStatus.setText(TextUtils.getText("ProductSettingsAction.timeline.none"));
+				}
+				else {
+					timelineStatus.setText(TextUtils.format("ProductSettingsAction.timeline.result",
+					        Integer.valueOf(result.uploaded), Integer.valueOf(result.skipped),
+					        Integer.valueOf(result.total)));
+				}
+			}
+		});
+	}
+
+	private static String timelineErrorText(final String error) {
+		if ("bad-credentials".equals(error)) {
+			return TextUtils.getText("ProductSettingsAction.timeline.bad_credentials");
+		}
+		if ("missing-login".equals(error) || "disabled".equals(error)) {
+			return TextUtils.getText("ProductSettingsAction.timeline.need_login");
+		}
+		if ("bad-url".equals(error)) {
+			return TextUtils.getText("ProductSettingsAction.timeline.bad_url");
+		}
+		return error == null ? "" : error;
 	}
 
 	private JPanel buildQuickCaptureTab() {
@@ -739,7 +1415,18 @@ public final class ProductSettingsDialog extends JDialog {
 		inboxFileField.setText(rc.getProperty(PROP_INBOX_FILENAME, "\u6536\u4ef6\u7bb1.mm"));
 		accountApiBaseField.setText(rc.getProperty(TwigmarkAuthClient.PROP_API_BASE, TwigmarkAuthClient.DEFAULT_API_BASE));
 		accountUserField.setText(TwigmarkAuthClient.currentUsername());
-		accountStatusLabel.setText(accountStatusText());
+		accountEditingLogin = !TwigmarkAuthClient.isSignedIn();
+		refreshAccountChrome();
+		loadTimelineForm();
+		todoistTokenField.setText(TodoistConfig.getApiToken());
+		todoistProjectField.setText(TodoistConfig.getProjectName());
+		todoistProjectIdField.setText(TodoistConfig.getProjectId());
+		todoistImportField.setText(TodoistConfig.getImportTargetFile().getAbsolutePath());
+		todoistAuto.setSelected(TodoistConfig.isAutoSyncEnabled());
+		todoistInterval.setValue(Integer.valueOf(TodoistConfig.getAutoSyncIntervalMinutes()));
+		final String encryptPassword = EncryptionConfig.getPassword();
+		encryptPasswordField.setText(encryptPassword);
+		encryptConfirmField.setText(encryptPassword);
 	}
 
 	private void suggestConfigIfBlank() {
@@ -755,9 +1442,21 @@ public final class ProductSettingsDialog extends JDialog {
 	}
 
 	private boolean applyChanges(final boolean firstRun) {
+		final String encryptPassword = passwordValue(encryptPasswordField);
+		final String encryptConfirm = passwordValue(encryptConfirmField);
+		if (!encryptPassword.equals(encryptConfirm)) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("encryption.settings.mismatch"), getTitle(),
+			        JOptionPane.ERROR_MESSAGE);
+			return false;
+		}
 		final String working = workingDirField.getText() == null ? "" : workingDirField.getText().trim();
 		if (working.length() == 0) {
 			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.working_dir_required"),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+			return false;
+		}
+		if (timelineEnabled.isSelected() && !timelineLoginReady()) {
+			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.timeline.need_login"),
 			        getTitle(), JOptionPane.WARNING_MESSAGE);
 			return false;
 		}
@@ -812,6 +1511,7 @@ public final class ProductSettingsDialog extends JDialog {
 		        inboxFileField.getText() == null || inboxFileField.getText().trim().length() == 0
 		                ? "\u6536\u4ef6\u7bb1.mm" : inboxFileField.getText().trim());
 		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+		saveTimelineForm();
 
 		applyEagleFieldsToConfig();
 		try {
@@ -824,6 +1524,10 @@ public final class ProductSettingsDialog extends JDialog {
 		}
 
 		MindMapDataRootResolver.markSetupCompleted();
+		EncryptionConfig.setPassword(encryptPassword);
+		TodoistSettingsAction.save(passwordValue(todoistTokenField), todoistProjectField.getText(),
+		        todoistProjectIdField.getText(), todoistImportField.getText(), todoistAuto.isSelected(),
+		        ((Integer) todoistInterval.getValue()).intValue(), this);
 
 		if ((workingChanged || configChanged) && !firstRun) {
 			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.restart_hint"), getTitle(),

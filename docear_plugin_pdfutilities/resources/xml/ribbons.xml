@@ -2,9 +2,6 @@
 <menu_structure>
 	<menu_category name="ribbon">
 		<ribbon_task name="tools_and_settings" orderPriority="last">
-            <ribbon_band name="help_misc" resize_policies="Mirror">
-                <ribbon_action action="DocearBackupOpenLocation" priority="medium" />
-			</ribbon_band>
 		</ribbon_task>
 	</menu_category>
 </menu_structure>

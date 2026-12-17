@@ -125,12 +125,19 @@ public class TodoistSettingsAction extends AFreeplaneAction {
 		if (option != JOptionPane.OK_OPTION) {
 			return;
 		}
+		save(new String(tokenField.getPassword()), projectField.getText(), projectIdField.getText(),
+		        importTargetField.getText(), autoSyncCheck.isSelected(),
+		        ((Integer) intervalSpinner.getValue()).intValue(), owner);
+	}
+
+	public static void save(final String token, final String projectNameRaw, final String projectIdRaw,
+	        final String importTargetRaw, final boolean auto, final int minutes, final Component owner) {
 		final String previousName = TodoistConfig.getProjectName();
 		final String previousId = TodoistConfig.getProjectId();
-		TodoistConfig.setApiToken(new String(tokenField.getPassword()));
-		final String projectName = projectField.getText() == null ? "" : projectField.getText().trim();
+		TodoistConfig.setApiToken(token == null ? "" : token);
+		final String projectName = projectNameRaw == null ? "" : projectNameRaw.trim();
 		TodoistConfig.setProjectName(projectName);
-		final String projectId = projectIdField.getText().trim();
+		final String projectId = projectIdRaw == null ? "" : projectIdRaw.trim();
 		final boolean nameChanged = !previousName.equals(TodoistConfig.getProjectName());
 		if (projectId.length() == 0) {
 			TodoistConfig.clearStoredProjectId();
@@ -138,9 +145,9 @@ public class TodoistSettingsAction extends AFreeplaneAction {
 		else if (!(nameChanged && projectId.equals(previousId))) {
 			TodoistConfig.setProjectId(projectId, TodoistConfig.getProjectName());
 		}
-		TodoistConfig.setImportTargetFile(normalizeImportPath(importTargetField.getText()));
-		TodoistConfig.setAutoSyncEnabled(autoSyncCheck.isSelected());
-		TodoistConfig.setAutoSyncIntervalMinutes(((Integer) intervalSpinner.getValue()).intValue());
+		TodoistConfig.setImportTargetFile(normalizeImportPath(importTargetRaw));
+		TodoistConfig.setAutoSyncEnabled(auto);
+		TodoistConfig.setAutoSyncIntervalMinutes(minutes);
 		final String savedToken = TodoistConfig.getApiToken();
 		if (savedToken.length() > 0) {
 			try {
@@ -149,13 +156,17 @@ public class TodoistSettingsAction extends AFreeplaneAction {
 			catch (Exception ex) {
 				LogUtils.warn("Todoist token check failed", ex);
 				JOptionPane.showMessageDialog(owner, ex.getMessage(), TextUtils.getText("todoist.settings.title"),
-						JOptionPane.WARNING_MESSAGE);
+				        JOptionPane.WARNING_MESSAGE);
 			}
 		}
 		TodoistAutoSyncService.getInstance().restartPeriodicTimer();
 		if (TodoistConfig.isAutoSyncEnabled()) {
 			TodoistAutoSyncService.getInstance().requestImmediateFullSync();
 		}
+	}
+
+	public static File chooseImportTarget(final Component owner, final String currentPath) {
+		return chooseMindMapFile(owner, currentPath);
 	}
 
 	private static JPanel importTargetRow(final JTextField field, final Component owner) {

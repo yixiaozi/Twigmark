@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>账号 — Twigmark</title>
+    <meta name="description" content="登录 Twigmark 账号，查看同步记录并管理服务器上的文件。" />
+    <meta name="theme-color" content="#07131c" />
+    <link rel="icon" href="./assets/twigmark.png" type="image/png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./assets/styles.css?v=20261217f" />
+  </head>
+  <body class="page account-page">
+    <div class="atmosphere atmosphere-soft" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+    </div>
+
+    <header class="top">
+      <a class="brand-lockup" href="./">
+        <img src="./assets/twigmark.png" width="40" height="40" alt="" />
+        <span>Twigmark</span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="./features.html">功能</a>
+        <a href="./about.html">介绍</a>
+        <a href="./changelog.html">更新</a>
+        <a class="is-active" href="./account.html">账号</a>
+        <a href="./register.html">注册</a>
+        <a href="https://github.com/yixiaozi/Twigmark" rel="noopener">源码</a>
+      </nav>
+    </header>
+
+    <main class="page-main account-main">
+      <header class="account-head">
+        <div>
+          <p class="eyebrow">Account</p>
+          <h1>文件与同步</h1>
+          <p id="who" class="account-who"></p>
+        </div>
+        <button id="logout" class="btn account-logout" type="button" hidden>退出</button>
+      </header>
+
+      <section id="login-card" class="auth-card" hidden>
+        <form id="login-form" class="auth-form" novalidate>
+          <label>
+            <span>用户名或邮箱</span>
+            <input id="login-user" name="username" type="text" autocomplete="username" required />
+          </label>
+          <label>
+            <span>密码</span>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+          </label>
+          <button class="btn btn-primary" type="submit">登录</button>
+          <p class="auth-status">还没有账号？<a href="./register.html">去注册</a></p>
+          <p id="login-status" class="auth-status" role="status"></p>
+        </form>
+      </section>
+
+      <section id="session-card" class="explorer" hidden>
+        <div class="explorer-toolbar">
+          <button id="nav-back" class="explorer-icon" type="button" title="后退">←</button>
+          <button id="nav-forward" class="explorer-icon" type="button" title="前进">→</button>
+          <button id="nav-up" class="explorer-icon" type="button" title="上一级">↑</button>
+          <nav id="crumbs" class="explorer-crumbs" aria-label="当前位置"></nav>
+          <input id="file-query" type="search" placeholder="搜索全部文件" />
+          <label class="btn explorer-upload">
+            上传
+            <input id="upload-file" type="file" hidden multiple />
+          </label>
+          <button id="reload" class="btn" type="button">刷新</button>
+          <button id="toggle-mcp" class="btn" type="button" aria-pressed="false">MCP</button>
+        </div>
+        <p id="work-status" class="auth-status" role="status"></p>
+        <div class="explorer-body">
+          <aside id="folder-tree" class="explorer-tree" aria-label="文件夹"></aside>
+          <div class="explorer-list-wrap">
+            <table class="explorer-list">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>修改时间</th>
+                  <th>大小</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="file-rows"></tbody>
+            </table>
+          </div>
+          <aside id="mcp-pane" class="explorer-mcp" hidden>
+            <h2>网站 MCP</h2>
+            <p>把这个地址填进客户端。这里管的是已经同步上来的资料库。桌面里正打开的导图，仍用本机 Twigmark。</p>
+            <label class="mcp-field">
+              <span>地址</span>
+              <input id="mcp-url" type="text" readonly />
+            </label>
+            <h3>账号密码</h3>
+            <p>请求头用 Basic，内容是「用户名:密码」。和登录本页是同一组。</p>
+            <h3>令牌</h3>
+            <p>请求头用 Bearer。下面创建的令牌一直有效，直到作废。登录会话大约 30 天后过期。</p>
+            <form id="token-form" class="mcp-create">
+              <input id="token-name" type="text" maxlength="40" placeholder="名称，例如 Cursor" />
+              <button class="btn btn-primary" type="submit">创建令牌</button>
+            </form>
+            <div id="token-once" class="mcp-once" hidden></div>
+            <pre id="mcp-config" class="mcp-config"></pre>
+            <h3>已有令牌</h3>
+            <ul id="token-list" class="mcp-tokens"></ul>
+          </aside>
+        </div>
+        <footer class="explorer-status">
+          <span id="file-count"></span>
+          <button id="history-toggle" type="button"></button>
+        </footer>
+        <ul id="history" class="account-history" hidden></ul>
+      </section>
+    </main>
+
+    <footer>
+      <div class="footer-brand">
+        <img src="./assets/twigmark.png" width="28" height="28" alt="" />
+        <strong>Twigmark</strong>
+      </div>
+      <p class="footnote">文件和同步记录保存在你的 Twigmark 账号下</p>
+    </footer>
+
+    <script src="./assets/account.js?v=20261217d" defer></script>
+  </body>
+</html>

@@ -23,7 +23,12 @@ import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.KeyEventDispatcher;
+import java.awt.RenderingHints;
 import java.awt.KeyboardFocusManager;
 import java.awt.LayoutManager;
 import java.awt.Window;
@@ -37,8 +42,11 @@ import java.util.Map;
 
 import javax.swing.Action;
 import javax.swing.BorderFactory;
-import javax.swing.ImageIcon;
+import javax.swing.Icon;
 import javax.swing.JButton;
+import javax.swing.SwingConstants;
+import javax.swing.border.EmptyBorder;
+import javax.swing.border.LineBorder;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JMenuItem;
@@ -49,11 +57,11 @@ import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.text.JTextComponent;
 
-import org.freeplane.core.resources.ResourceController;
 import org.freeplane.core.ui.AFreeplaneAction;
 import org.freeplane.core.ui.IAcceleratorChangeListener;
 import org.freeplane.core.ui.KeyBindingProcessor;
 import org.freeplane.core.ui.SetAcceleratorOnNextClickAction;
+import org.freeplane.core.ui.theme.DocearUiTheme;
 import org.freeplane.core.util.TextUtils;
 import org.freeplane.features.mode.Controller;
 import org.freeplane.features.mode.mindmapmode.MModeController;
@@ -189,9 +197,7 @@ public class FButtonBar extends JComponent implements IAcceleratorChangeListener
 	private JButton[] createButtonRow(final int modifiers) {
 		final JButton[] buttons = new JButton[BUTTON_NUMBER];
 		for (int i = 0; i < BUTTON_NUMBER; i++) {
-			final String name = "/images/f" + (i + 1) + ".png";
-			final JButton button = buttons[i] = new JButton(AFreeplaneAction.iconOrEmpty(
-			    AFreeplaneAction.loadIconSafely(ResourceController.getResourceController().getResource(name), name))) {
+			final JButton button = buttons[i] = new JButton(fKeyIcon(i + 1)) {
 				/**
 				 * 
 				 */
@@ -202,7 +208,17 @@ public class FButtonBar extends JComponent implements IAcceleratorChangeListener
 				}
 			};
 			button.setFocusable(false);
-			button.setBorder(BorderFactory.createEtchedBorder());
+			button.setFocusPainted(false);
+			button.setHorizontalAlignment(SwingConstants.LEFT);
+			button.setIconTextGap(8);
+			button.setBackground(DocearUiTheme.isDarkLafActive() ? DocearUiTheme.DARK_SURFACE : DocearUiTheme.SURFACE);
+			button.setForeground(DocearUiTheme.isDarkLafActive() ? DocearUiTheme.DARK_TEXT : DocearUiTheme.TEXT);
+			button.setOpaque(true);
+			button.setContentAreaFilled(true);
+			button.setBorder(BorderFactory.createCompoundBorder(
+			        new LineBorder(DocearUiTheme.isDarkLafActive() ? DocearUiTheme.DARK_HAIRLINE : DocearUiTheme.HAIRLINE, 1, true),
+			        new EmptyBorder(2, 6, 2, 8)));
+			button.putClientProperty("JButton.buttonType", "toolBarButton");
 			if (System.getProperty("os.name").startsWith("Mac OS")) {
 				button.setBorderPainted(false);
 			}
@@ -211,6 +227,40 @@ public class FButtonBar extends JComponent implements IAcceleratorChangeListener
             
 		}
 		return buttons;
+	}
+
+	/** Small key chip. The old F1–F12 artwork was a purple gradient square. */
+	private static Icon fKeyIcon(final int number) {
+		final String label = "F" + number;
+		return new Icon() {
+			public int getIconWidth() {
+				return 30;
+			}
+
+			public int getIconHeight() {
+				return 20;
+			}
+
+			public void paintIcon(final Component c, final Graphics g, final int x, final int y) {
+				final Graphics2D g2 = (Graphics2D) g.create();
+				try {
+					g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+					g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+					final boolean dark = DocearUiTheme.isDarkLafActive();
+					g2.setColor(dark ? DocearUiTheme.DARK_ACCENT_WASH : DocearUiTheme.ACCENT_WASH);
+					g2.fillRoundRect(x, y, 30, 20, 8, 8);
+					g2.setColor(dark ? DocearUiTheme.DARK_ACCENT : DocearUiTheme.ACCENT_DEEP);
+					g2.setFont(g2.getFont().deriveFont(Font.BOLD, 11f));
+					final FontMetrics metrics = g2.getFontMetrics();
+					final int tx = x + (30 - metrics.stringWidth(label)) / 2;
+					final int ty = y + (20 + metrics.getAscent() - metrics.getDescent()) / 2;
+					g2.drawString(label, tx, ty);
+				}
+				finally {
+					g2.dispose();
+				}
+			}
+		};
 	}
 
 	private JButton[] createButtons(final int modifiers) {
