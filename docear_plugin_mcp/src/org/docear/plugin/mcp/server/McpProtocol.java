@@ -542,6 +542,9 @@ public final class McpProtocol {
 	}
 
 	private String dispatchTool(final String name, final Map<String, JsonValue> args) throws Exception {
+		if (isFinanceTool(name) && !org.freeplane.view.swing.features.finance.FinanceLedgerService.isEnabled()) {
+			return "{\"ok\":false,\"message\":\"财务功能已关闭\"}";
+		}
 		final String textResult;
 		if ("list_todos".equals(name)) {
 			textResult = McpTaskService.listTodos();
@@ -1044,7 +1047,12 @@ public final class McpProtocol {
 		}
 		else if ("docear://finance/summary".equals(uri)) {
 			mimeType = "application/json";
-			text = McpFinanceService.getFinanceSummary("");
+			if (!org.freeplane.view.swing.features.finance.FinanceLedgerService.isEnabled()) {
+				text = "{\"ok\":false,\"message\":\"财务功能已关闭\"}";
+			}
+			else {
+				text = McpFinanceService.getFinanceSummary("");
+			}
 		}
 		else if ("docear://inbox".equals(uri)) {
 			mimeType = "application/json";
@@ -1293,6 +1301,10 @@ public final class McpProtocol {
 			throw new IllegalArgumentException("Missing required argument: " + key);
 		}
 		return args.get(key).asString();
+	}
+
+	private static boolean isFinanceTool(final String name) {
+		return name != null && (name.indexOf("finance") >= 0);
 	}
 
 	private static String argString(final Map<String, JsonValue> args, final String key, final String defaultValue) {

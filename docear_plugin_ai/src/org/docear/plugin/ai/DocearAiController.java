@@ -75,6 +75,27 @@ public class DocearAiController {
         registerActions();
         registerMenus();
         installAiChatTab();
+        org.freeplane.core.resources.ResourceController.getResourceController().addPropertyChangeListener(
+                new org.freeplane.core.resources.IFreeplanePropertyListener() {
+                    public void propertyChanged(final String propertyName, final String newValue, final String oldValue) {
+                        if (!"ai.enabled".equals(propertyName) && !"ai.backend".equals(propertyName)
+                                && (propertyName == null || !propertyName.startsWith("ai.offer."))) {
+                            return;
+                        }
+                        javax.swing.SwingUtilities.invokeLater(new Runnable() {
+                            public void run() {
+                                if ("ai.backend".equals(propertyName)
+                                        || (propertyName != null && propertyName.startsWith("ai.offer."))) {
+                                    reloadBackend();
+                                    if (chatSidebar != null) {
+                                        chatSidebar.reloadModelSelectors();
+                                    }
+                                }
+                                installAiChatTab();
+                            }
+                        });
+                    }
+                });
         // Workspace snapshot auto-sync disabled: do not write 给AI / 01-全部提醒.md etc. on save.
         // Clear any leftover enabled flag from older builds; MCP can still export on demand.
         try {
@@ -457,6 +478,11 @@ public class DocearAiController {
         if (node == null) {
             return;
         }
+        if (!new DocearAiConfig().isAiEnabled()) {
+            javax.swing.JOptionPane.showMessageDialog(null, "AI 已关闭，可在设置的 AI 页打开。", "AI",
+                    javax.swing.JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         showAiChatSidebar();
         chatSidebar.prepareAskAboutNode(node);
     }
@@ -495,6 +521,11 @@ public class DocearAiController {
     }
 
     private void showAiChatSidebar() {
+        if (!new DocearAiConfig().isAiEnabled()) {
+            javax.swing.JOptionPane.showMessageDialog(null, "AI 已关闭，可在设置的 AI 页打开。", "AI",
+                    javax.swing.JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         try {
             JTabbedPane rightTabs = AiChatTabInstaller.findFormatTabbedPane(modeController);
             if (rightTabs == null) {

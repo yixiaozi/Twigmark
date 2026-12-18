@@ -712,7 +712,7 @@ public final class FinanceTabPanel extends JPanel implements IMapViewChangeListe
 	}
 
 	private void refreshAll() {
-		if (refreshing || FinanceLedgerService.isClosingAllMaps()) {
+		if (refreshing || FinanceLedgerService.isClosingAllMaps() || !FinanceLedgerService.isEnabled()) {
 			return;
 		}
 		refreshing = true;

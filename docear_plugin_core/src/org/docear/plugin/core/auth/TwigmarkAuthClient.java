@@ -24,6 +24,8 @@ import java.util.Set;
 
 import org.freeplane.core.resources.ResourceController;
 import org.freeplane.core.util.MindMapDataRootResolver;
+import org.freeplane.features.help.MindMapThreeWayMerge;
+import org.freeplane.features.help.SyncFileRestore;
 import org.freeplane.plugin.workspace.features.colors.WorkspaceStyleReload;
 
 /**
@@ -351,6 +353,7 @@ public final class TwigmarkAuthClient {
 	/** HEAD plus how many commits the server is keeping for this account. */
 	public HeadState fetchHead() throws IOException {
 		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
+		TwigmarkLastContact.rememberNow();
 		final String commitId = extractNestedString(headJson, "head", "id");
 		int commitCount = -1;
 		final String rawCount = extractString(headJson, "commitCount");
@@ -442,6 +445,7 @@ public final class TwigmarkAuthClient {
 		}
 		report(progress, "pull", 0, 0, "");
 		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
+		TwigmarkLastContact.rememberNow();
 		final String commitId = extractNestedString(headJson, "head", "id");
 		if (commitId == null || commitId.length() == 0) {
 			return new SyncResult(null, 0, 0, 0, 0, 0);
@@ -464,6 +468,8 @@ public final class TwigmarkAuthClient {
 			cursor = next;
 		}
 		final Map baseline = TwigmarkSyncSnapshot.fingerprints();
+		final String baseCommit = TwigmarkSyncSnapshot.lastCommitId();
+		Map baseHashes = null;
 		final List updated = new ArrayList();
 		int downloaded = 0;
 		int kept = 0;
@@ -514,6 +520,19 @@ public final class TwigmarkAuthClient {
 				}
 				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
 			}
+			else if (entry.path.toLowerCase().endsWith(".mm")) {
+				if (baseHashes == null) {
+					baseHashes = baseCommit.length() == 0 ? new HashMap() : loadCommittedIndex(baseCommit);
+				}
+				final int merged = tryMergeMap(target, entry, baseHashes);
+				if (merged > 0) {
+					downloaded++;
+					report(progress, "download", downloaded, remoteEntries.size(), entry.path);
+				}
+				else {
+					kept++;
+				}
+			}
 			else {
 				kept++;
 			}
@@ -526,6 +545,43 @@ public final class TwigmarkAuthClient {
 		}
 		TwigmarkSyncSnapshot.applyMerge(localRoot, commitId, updated);
 		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded, 0, kept);
+	}
+
+	/**
+	 * Both sides changed this map. Merge by node id against the last synced copy.
+	 * A clean merge is written back. Nodes changed on both sides stay local until the user chooses.
+	 * The merged file is not marked as already synced, so it still shows as uncommitted.
+	 */
+	private int tryMergeMap(final File target, final TreeEntry entry, final Map baseHashes) {
+		File baseFile = null;
+		File remoteFile = null;
+		try {
+			SyncFileRestore.saveIfOpen(target);
+			remoteFile = File.createTempFile("twigmark-remote-", ".mm");
+			remoteFile.deleteOnExit();
+			saveBlob(entry.blobHash, remoteFile);
+			final Object baseHash = baseHashes.get(entry.path);
+			if (baseHash != null && String.valueOf(baseHash).length() > 0) {
+				baseFile = File.createTempFile("twigmark-base-", ".mm");
+				baseFile.deleteOnExit();
+				saveBlob(String.valueOf(baseHash), baseFile);
+			}
+			final MindMapThreeWayMerge.Result result = MindMapThreeWayMerge.merge(baseFile, target, remoteFile, null);
+			if (!result.conflicts.isEmpty()) {
+				MindMapThreeWayMerge.rememberPending(new MindMapThreeWayMerge.PendingMerge(entry.path, target, baseFile,
+				        remoteFile, result.conflicts));
+				return 0;
+			}
+			if (result.xml == null || result.xml.length() == 0) {
+				return -1;
+			}
+			SyncFileRestore.backup(target);
+			SyncFileRestore.replace(target, result.xml.getBytes("UTF-8"));
+			return 1;
+		}
+		catch (Exception ex) {
+			return -1;
+		}
 	}
 
 	private void writeDownloaded(final File target, final String blobHash) throws IOException {

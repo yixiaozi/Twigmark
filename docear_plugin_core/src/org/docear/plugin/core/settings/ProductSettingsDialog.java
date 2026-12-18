@@ -98,10 +98,28 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JLabel mcpAuditLabel = DocearUiTheme.mutedLabel(" ");
 	private final JLabel mcpWebUrlLabel = DocearUiTheme.mutedLabel(" ");
 	private final JTextField gitRepoField = new JTextField(36);
+	private final JCheckBox financeEnabled = new JCheckBox();
 	private final JTextField financeMapField = new JTextField(36);
+	private final JCheckBox aiEnabled = new JCheckBox();
+	private final JCheckBox aiOfferOpenRouter = new JCheckBox();
+	private final JCheckBox aiOfferCopilot = new JCheckBox();
+	private final JCheckBox aiOfferCursor = new JCheckBox();
+	private final JComboBox aiBackendCombo = new JComboBox(new String[] {
+	        "OpenRouter", "Copilot CLI", "Cursor CLI", "OpenAI \u517c\u5bb9" });
+	private final JTextField aiModelField = new JTextField(28);
+	private final JTextField aiCursorModelField = new JTextField(28);
+	private final JTextField aiCopilotModelField = new JTextField(28);
+	private final JTextField aiBaseUrlField = new JTextField(28);
+	private final JPasswordField aiApiKeyField = new JPasswordField(28);
+	private String loadedAiBaseUrl = "";
+	private String loadedAiApiKey = "";
+	private String loadedAiModel = "";
 	private final JTextField inboxDirField = new JTextField(36);
 	private final JTextField inboxFileField = new JTextField(16);
 	private final JTextField windowTaglineField = new JTextField(28);
+	private final JCheckBox clipboardHistoryEnabled = new JCheckBox();
+	private final JSpinner clipboardMaxRows = new JSpinner(new SpinnerNumberModel(0, 0, 20000, 50));
+	private final JSpinner clipboardMaxChars = new JSpinner(new SpinnerNumberModel(8000, 200, 100000, 100));
 	private static final String PROP_WINDOW_TAGLINE = "twigmark.window.tagline";
 	private static final String DEFAULT_WINDOW_TAGLINE = "\u601d\u7ef4\u5bfc\u56fe";
 	private final JTextField accountApiBaseField = new JTextField(28);
@@ -126,7 +144,9 @@ public final class ProductSettingsDialog extends JDialog {
 			if (!isDisplayable()) {
 				return;
 			}
-			accountStatusLabel.setText(TwigmarkSyncActivity.currentText());
+			final String activity = TwigmarkSyncActivity.currentText();
+			accountStatusLabel.setText(activity);
+			syncStatusLabel.setText(activity);
 			final boolean busy = TwigmarkSyncActivity.isRunning();
 			if (accountPushButton != null) {
 				accountPushButton.setEnabled(TwigmarkAuthClient.isSignedIn() && !busy);
@@ -148,6 +168,8 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JTextField timelineTagField = new JTextField(20);
 	private final JLabel timelineDeviceLabel = DocearUiTheme.mutedLabel(" ");
 	private final JLabel timelineStatus = DocearUiTheme.mutedLabel(" ");
+	private final JLabel timelineLastContactLabel = DocearUiTheme.mutedLabel(" ");
+	private final JLabel syncStatusLabel = DocearUiTheme.mutedLabel(" ");
 	private JButton timelineSyncButton;
 	private final JPasswordField todoistTokenField = new JPasswordField(28);
 	private final JTextField todoistProjectField = new JTextField(28);
@@ -157,6 +179,7 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JSpinner todoistInterval = new JSpinner(new SpinnerNumberModel(15, 1, 120, 1));
 	private final JPasswordField encryptPasswordField = new JPasswordField(28);
 	private final JPasswordField encryptConfirmField = new JPasswordField(28);
+	private final JLabel encryptStatusLabel = DocearUiTheme.mutedLabel(" ");
 	private boolean saved;
 
 	private ProductSettingsDialog(final Frame owner, final boolean firstRun) {
@@ -176,17 +199,18 @@ public final class ProductSettingsDialog extends JDialog {
 
 		final JTabbedPane tabs = new JTabbedPane();
 		tabs.setFont(DocearUiTheme.font(12f, Font.BOLD));
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.working_dir"), tabPage(buildWorkingDirTab()));
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.account"), tabPage(buildAccountTab()));
+		tabs.addTab("\u5e38\u89c4", tabPage(buildGeneralTab()));
+		tabs.addTab("\u540c\u6b65", tabPage(buildSyncTab()));
+		tabs.addTab("\u526a\u8d34\u677f", tabPage(buildClipboardTab()));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.mcp"), tabPage(buildMcpTab()));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.git"), tabPage(buildGitTab()));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.finance"), tabPage(buildFinanceTab()));
+		tabs.addTab("AI", tabPage(buildAiTab()));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.timeline"), tabPage(buildTimelineTab()));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.quickcapture"), tabPage(buildQuickCaptureTab()));
 		tabs.addTab(TextUtils.getText("ProductSettingsAction.tab.eagle"), tabPage(buildEagleTab()));
 		tabs.addTab(TextUtils.getText("todoist.settings.title"), tabPage(buildTodoistSection()));
 		tabs.addTab(TextUtils.getText("encryption.settings.title"), tabPage(buildEncryptionSection()));
-		tabs.addTab(TextUtils.getText("ProductSettingsAction.section.preferences"), tabPage(buildPreferencesSection()));
 		tabs.setPreferredSize(new Dimension(760, 640));
 		root.add(tabs, BorderLayout.CENTER);
 
@@ -217,8 +241,16 @@ public final class ProductSettingsDialog extends JDialog {
 		loadValues();
 		TwigmarkSyncActivity.installStatusBar();
 		TwigmarkSyncActivity.addListener(accountActivityListener);
+		final javax.swing.Timer contactTimer = new javax.swing.Timer(1000, new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				refreshTimelineContactLabel();
+			}
+		});
+		contactTimer.setRepeats(true);
+		contactTimer.start();
 		addWindowListener(new WindowAdapter() {
 			public void windowClosed(final WindowEvent e) {
+				contactTimer.stop();
 				TwigmarkSyncActivity.removeListener(accountActivityListener);
 			}
 		});
@@ -306,34 +338,164 @@ public final class ProductSettingsDialog extends JDialog {
 	private JPanel buildEncryptionSection() {
 		final JPanel panel = formPanel();
 		final GridBagConstraints c = baseConstraints();
-		addLabel(panel, c, 0, TextUtils.getText("encryption.settings.password"));
-		c.gridx = 1;
+		c.gridx = 0;
 		c.gridy = 0;
+		c.gridwidth = 2;
 		c.weightx = 1;
 		c.fill = GridBagConstraints.HORIZONTAL;
-		panel.add(encryptPasswordField, c);
-		addLabel(panel, c, 1, TextUtils.getText("encryption.settings.confirm"));
-		c.gridx = 1;
-		c.gridy = 1;
-		panel.add(encryptConfirmField, c);
+		panel.add(encryptStatusLabel, c);
+		addWideField(panel, c, 1, TextUtils.getText("encryption.settings.password"), encryptPasswordField);
+		addWideField(panel, c, 2, TextUtils.getText("encryption.settings.confirm"), encryptConfirmField);
 		c.gridx = 0;
-		c.gridy = 2;
-		c.gridwidth = 3;
-		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("encryption.settings.hint")), c);
+		c.gridy = 3;
+		c.gridwidth = 2;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(DocearUiTheme.mutedLabel("\u7559\u7a7a\u5219\u4fdd\u6301\u73b0\u6709\u5bc6\u7801\u3002\u5df2\u8bbe\u7f6e\u65f6\u53ea\u663e\u793a\u7b2c\u4e00\u4f4d\u548c\u6700\u540e\u4e00\u4f4d\u3002"), c);
+		return panel;
+	}
+
+	private static void addWideField(final JPanel panel, final GridBagConstraints c, final int row, final String label,
+	        final JComponent field) {
+		addLabel(panel, c, row, label);
+		c.gridx = 1;
+		c.gridy = row;
+		c.gridwidth = 1;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(field, c);
+	}
+
+	private JPanel buildAiTab() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		aiEnabled.setText("\u542f\u7528 AI");
+		aiOfferOpenRouter.setText("OpenRouter");
+		aiOfferCopilot.setText("Copilot CLI");
+		aiOfferCursor.setText("Cursor CLI");
+		int row = 0;
+		addCheck(panel, c, row++, aiEnabled);
+		addCheck(panel, c, row++, aiOfferOpenRouter);
+		addCheck(panel, c, row++, aiOfferCopilot);
+		addCheck(panel, c, row++, aiOfferCursor);
+		final JPanel aiActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+		aiActions.setOpaque(false);
+		final JButton aiDefaults = DocearUiTheme.softButton("\u6062\u590d\u9ed8\u8ba4");
+		final JButton aiPrompt = DocearUiTheme.softButton("\u6253\u5f00\u63d0\u793a\u8bcd\u5bfc\u56fe");
+		aiDefaults.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				aiEnabled.setSelected(true);
+				aiOfferOpenRouter.setSelected(true);
+				aiOfferCopilot.setSelected(true);
+				aiOfferCursor.setSelected(true);
+				aiBackendCombo.setSelectedIndex(0);
+				aiModelField.setText("openai/gpt-4o-mini");
+				if (aiBaseUrlField.getText() == null || aiBaseUrlField.getText().trim().length() == 0) {
+					aiBaseUrlField.setText("https://openrouter.ai/api/v1");
+				}
+			}
+		});
+		aiPrompt.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				openPromptMindMap();
+			}
+		});
+		aiActions.add(aiDefaults);
+		aiActions.add(aiPrompt);
+		c.gridx = 0;
+		c.gridy = row++;
+		c.gridwidth = 2;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(aiActions, c);
+		addLabel(panel, c, row, "\u540e\u7aef");
+		c.gridx = 1;
+		c.gridy = row;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(aiBackendCombo, c);
+		row++;
+		addWideField(panel, c, row++, "\u6a21\u578b", aiModelField);
+		addWideField(panel, c, row++, "Cursor \u6a21\u578b", aiCursorModelField);
+		addWideField(panel, c, row++, "Copilot \u6a21\u578b", aiCopilotModelField);
+		addWideField(panel, c, row++, "\u63a5\u53e3\u5730\u5740", aiBaseUrlField);
+		addWideField(panel, c, row++, "API \u5bc6\u94a5", aiApiKeyField);
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 2;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(DocearUiTheme.mutedLabel(
+		        "\u5173\u95ed\u540e\u9690\u85cf\u53f3\u4fa7 AI \u804a\u5929\uff0c\u5e76\u505c\u6b62\u63d0\u95ee\u3001\u751f\u6210\u5b50\u8282\u70b9\u548c\u540c\u6b65\u8bf4\u660e\u3002\u63a5\u53e3\u5730\u5740\u548c\u5bc6\u94a5\u4e0e MCP \u9875\u5171\u7528\u3002"),
+		        c);
+		return panel;
+	}
+
+	private JPanel buildGeneralTab() {
+		final JPanel stack = new JPanel(new GridBagLayout());
+		stack.setOpaque(false);
+		final GridBagConstraints g = new GridBagConstraints();
+		g.gridx = 0;
+		g.gridy = 0;
+		g.weightx = 1;
+		g.fill = GridBagConstraints.HORIZONTAL;
+		g.anchor = GridBagConstraints.NORTHWEST;
+		g.insets = new Insets(0, 0, 8, 0);
+		stack.add(buildWindowTitleSection(), g);
+		g.gridy = 1;
+		stack.add(buildWorkingDirTab(), g);
+		g.gridy = 2;
+		g.weighty = 1;
+		g.insets = new Insets(0, 0, 0, 0);
+		stack.add(buildPreferencesSection(), g);
+		return stack;
+	}
+
+	private JPanel buildClipboardTab() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		clipboardHistoryEnabled.setText("\u8bb0\u5f55\u526a\u8d34\u677f\u6587\u5b57\u5386\u53f2");
+		int row = 0;
+		addCheck(panel, c, row++, clipboardHistoryEnabled);
+		addLabel(panel, c, row, "\u526a\u8d34\u677f\u552f\u4e00\u6761\u76ee\u4e0a\u9650");
+		c.gridx = 1;
+		c.gridy = row;
+		c.weightx = 0;
+		c.fill = GridBagConstraints.NONE;
+		panel.add(clipboardMaxRows, c);
+		row++;
+		addLabel(panel, c, row, "\u5355\u6761\u526a\u8d34\u677f\u6700\u5927\u5b57\u7b26\u6570");
+		c.gridx = 1;
+		c.gridy = row;
+		panel.add(clipboardMaxChars, c);
+		row++;
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 2;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(DocearUiTheme.mutedLabel("\u4e0a\u9650\u4e3a 0 \u8868\u793a\u4e0d\u9650\u5236\u6761\u6570\u3002"), c);
+		return panel;
+	}
+
+	private JPanel buildWindowTitleSection() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		addLabel(panel, c, 0, "\u7a97\u53e3\u6807\u9898");
+		c.gridx = 1;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		windowTaglineField.setToolTipText("\u663e\u793a\u5728 Twigmark \u540e\u9762\u3002\u7559\u7a7a\u5219\u53ea\u663e\u793a Twigmark\u3002");
+		panel.add(windowTaglineField, c);
 		return panel;
 	}
 
 	private JPanel buildPreferencesSection() {
 		final JPanel panel = formPanel();
-		panel.setLayout(new BorderLayout(0, 8));
-		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.preferences.hint")),
-		        BorderLayout.NORTH);
-		final JPanel tagline = new JPanel(new BorderLayout(8, 0));
-		tagline.setOpaque(false);
-		tagline.add(DocearUiTheme.mutedLabel("\u7a97\u53e3\u6807\u9898"), BorderLayout.WEST);
-		windowTaglineField.setToolTipText("\u663e\u793a\u5728 Twigmark \u540e\u9762\u3002\u7559\u7a7a\u5219\u53ea\u663e\u793a Twigmark\u3002");
-		tagline.add(windowTaglineField, BorderLayout.CENTER);
-		panel.add(tagline, BorderLayout.CENTER);
+		final GridBagConstraints c = baseConstraints();
+		c.gridx = 0;
+		c.gridy = 0;
+		c.gridwidth = 2;
 		final JButton open = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.preferences.open"));
 		open.addActionListener(new ActionListener() {
 			public void actionPerformed(final ActionEvent e) {
@@ -343,10 +505,7 @@ public final class ProductSettingsDialog extends JDialog {
 				}
 			}
 		});
-		final JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-		row.setOpaque(false);
-		row.add(open);
-		panel.add(row, BorderLayout.SOUTH);
+		panel.add(open, c);
 		return panel;
 	}
 
@@ -395,9 +554,6 @@ public final class ProductSettingsDialog extends JDialog {
 		accountLoginButton = DocearUiTheme.primaryButton(TextUtils.getText("ProductSettingsAction.account.login"));
 		accountLogoutButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.logout"));
 		accountSwitchButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.switch"));
-		accountPushButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_push"));
-		accountPullButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_pull"));
-		final JButton syncRefresh = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_refresh"));
 		accountLoginButton.addActionListener(new ActionListener() {
 			public void actionPerformed(ActionEvent e) {
 				doAccountLogin();
@@ -415,27 +571,9 @@ public final class ProductSettingsDialog extends JDialog {
 				refreshAccountChrome();
 			}
 		});
-		accountPushButton.addActionListener(new ActionListener() {
-			public void actionPerformed(ActionEvent e) {
-				doAccountSyncPush();
-			}
-		});
-		accountPullButton.addActionListener(new ActionListener() {
-			public void actionPerformed(ActionEvent e) {
-				doAccountSyncPull();
-			}
-		});
-		syncRefresh.addActionListener(new ActionListener() {
-			public void actionPerformed(ActionEvent e) {
-				refreshAccountServerLog();
-			}
-		});
 		actions.add(accountLoginButton);
 		actions.add(accountSwitchButton);
 		actions.add(accountLogoutButton);
-		actions.add(accountPushButton);
-		actions.add(accountPullButton);
-		actions.add(syncRefresh);
 		c.gridx = 0;
 		c.gridy = row;
 		c.gridwidth = 3;
@@ -448,8 +586,51 @@ public final class ProductSettingsDialog extends JDialog {
 		c.gridy = row;
 		c.gridwidth = 3;
 		panel.add(accountHintLabel, c);
-		row++;
+		return panel;
+	}
 
+	private JPanel buildSyncTab() {
+		final JPanel panel = formPanel();
+		final GridBagConstraints c = baseConstraints();
+		int row = 0;
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(syncStatusLabel, c);
+		row++;
+		c.gridy = row++;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(buildAccountTab(), c);
+		final JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+		actions.setOpaque(false);
+		if (accountPushButton == null) {
+			accountPushButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_push"));
+			accountPullButton = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_pull"));
+			accountPushButton.addActionListener(new ActionListener() {
+				public void actionPerformed(ActionEvent e) {
+					doAccountSyncPush();
+				}
+			});
+			accountPullButton.addActionListener(new ActionListener() {
+				public void actionPerformed(ActionEvent e) {
+					doAccountSyncPull();
+				}
+			});
+		}
+		final JButton syncRefresh = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.account.sync_refresh"));
+		syncRefresh.addActionListener(new ActionListener() {
+			public void actionPerformed(ActionEvent e) {
+				refreshAccountServerLog();
+			}
+		});
+		actions.add(accountPushButton);
+		actions.add(accountPullButton);
+		actions.add(syncRefresh);
+		c.gridy = row++;
+		c.fill = GridBagConstraints.NONE;
+		panel.add(actions, c);
 		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.sync_log"));
 		row++;
 		accountLogArea.setEditable(false);
@@ -1100,7 +1281,9 @@ public final class ProductSettingsDialog extends JDialog {
 	private JPanel buildFinanceTab() {
 		final JPanel panel = formPanel();
 		final GridBagConstraints c = baseConstraints();
-		addLabel(panel, c, 0, TextUtils.getText("ProductSettingsAction.finance.map"));
+		financeEnabled.setText("\u542f\u7528\u8d22\u52a1");
+		addCheck(panel, c, 0, financeEnabled);
+		addLabel(panel, c, 1, TextUtils.getText("ProductSettingsAction.finance.map"));
 		c.gridx = 1;
 		c.weightx = 1;
 		c.fill = GridBagConstraints.HORIZONTAL;
@@ -1110,8 +1293,11 @@ public final class ProductSettingsDialog extends JDialog {
 		c.fill = GridBagConstraints.NONE;
 		panel.add(browseButton(financeMapField, false), c);
 		c.gridx = 0;
-		c.gridy = 1;
+		c.gridy = 2;
 		c.gridwidth = 3;
+		panel.add(DocearUiTheme.mutedLabel(
+		        "\u5173\u95ed\u540e\u9690\u85cf\u5de6\u4fa7\u8d22\u52a1\uff0c\u5e76\u505c\u6b62\u8d26\u672c\u548c\u8d22\u52a1\u63a5\u53e3\u3002"), c);
+		c.gridy = 3;
 		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.finance.hint")), c);
 		return panel;
 	}
@@ -1123,6 +1309,13 @@ public final class ProductSettingsDialog extends JDialog {
 		timelineAuto.setText(TextUtils.getText("ProductSettingsAction.timeline.auto"));
 		timelinePrivate.setText(TextUtils.getText("ProductSettingsAction.timeline.private"));
 		int row = 0;
+		c.gridx = 0;
+		c.gridy = row++;
+		c.gridwidth = 2;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(timelineLastContactLabel, c);
+		refreshTimelineContactLabel();
 		addCheck(panel, c, row++, timelineEnabled);
 		addCheck(panel, c, row++, timelineAuto);
 		addTimelineField(panel, c, row++, TextUtils.getText("ProductSettingsAction.timeline.url"), timelineUrlField);
@@ -1276,6 +1469,7 @@ public final class ProductSettingsDialog extends JDialog {
 					        Integer.valueOf(result.uploaded), Integer.valueOf(result.skipped),
 					        Integer.valueOf(result.total)));
 				}
+				refreshTimelineContactLabel();
 			}
 		});
 	}
@@ -1401,6 +1595,9 @@ public final class ProductSettingsDialog extends JDialog {
 		final ResourceController rc = ResourceController.getResourceController();
 		final String tagline = rc.getProperty(PROP_WINDOW_TAGLINE, null);
 		windowTaglineField.setText(tagline == null ? DEFAULT_WINDOW_TAGLINE : tagline);
+		clipboardHistoryEnabled.setSelected(isTrue(rc.getProperty("clipboard.history.enabled", "true")));
+		clipboardMaxRows.setValue(Integer.valueOf(boundedInt(rc.getProperty("clipboard.history.maxRows", "0"), 0, 20000, 0)));
+		clipboardMaxChars.setValue(Integer.valueOf(boundedInt(rc.getProperty("clipboard.history.maxTextLength", "8000"), 200, 100000, 8000)));
 		mcpEnabled.setSelected(isTrue(rc.getProperty("mcp.enabled", "true")));
 		mcpHostField.setText(rc.getProperty("mcp.host", "127.0.0.1"));
 		try {
@@ -1421,7 +1618,9 @@ public final class ProductSettingsDialog extends JDialog {
 		mcpAuditEnabled.setSelected(isTrue(rc.getProperty("mcp.audit.enabled", "true")));
 		refreshMcpStatus();
 		gitRepoField.setText(GitConfig.getConfiguredRepositoryPathRaw());
+		financeEnabled.setSelected(FinanceLedgerService.isEnabled());
 		financeMapField.setText(rc.getProperty(FinanceLedgerService.PROP_MAP_PATH, FinanceLedgerService.DEFAULT_FILENAME));
+		loadAiForm(rc);
 		inboxDirField.setText(rc.getProperty(PROP_INBOX_DIRECTORY, ""));
 		inboxFileField.setText(rc.getProperty(PROP_INBOX_FILENAME, "\u6536\u4ef6\u7bb1.mm"));
 		accountApiBaseField.setText(rc.getProperty(TwigmarkAuthClient.PROP_API_BASE, TwigmarkAuthClient.DEFAULT_API_BASE));
@@ -1435,9 +1634,63 @@ public final class ProductSettingsDialog extends JDialog {
 		todoistImportField.setText(TodoistConfig.getImportTargetFile().getAbsolutePath());
 		todoistAuto.setSelected(TodoistConfig.isAutoSyncEnabled());
 		todoistInterval.setValue(Integer.valueOf(TodoistConfig.getAutoSyncIntervalMinutes()));
-		final String encryptPassword = EncryptionConfig.getPassword();
-		encryptPasswordField.setText(encryptPassword);
-		encryptConfirmField.setText(encryptPassword);
+		encryptPasswordField.setText("");
+		encryptConfirmField.setText("");
+		encryptStatusLabel.setText(passwordStatus(EncryptionConfig.getPassword()));
+	}
+
+	private void loadAiForm(final ResourceController rc) {
+		final String enabled = rc.getProperty("ai.enabled", "true");
+		aiEnabled.setSelected(enabled == null || !"false".equalsIgnoreCase(enabled.trim()));
+		aiOfferOpenRouter.setSelected(isTrue(rc.getProperty("ai.offer.openrouter", "true")));
+		aiOfferCopilot.setSelected(isTrue(rc.getProperty("ai.offer.copilot_cli", "true")));
+		aiOfferCursor.setSelected(isTrue(rc.getProperty("ai.offer.cursor_cli", "true")));
+		aiBackendCombo.setSelectedIndex(aiBackendIndex(rc.getProperty("ai.backend", "")));
+		final String model = rc.getProperty("ai.model", rc.getProperty("mcp.web.llm.model", "openai/gpt-4o-mini"));
+		aiModelField.setText(model == null ? "" : model);
+		aiCursorModelField.setText(rc.getProperty("ai.cursor.model", ""));
+		aiCopilotModelField.setText(rc.getProperty("ai.copilot.model", ""));
+		loadedAiBaseUrl = rc.getProperty("mcp.web.llm.baseUrl", "https://openrouter.ai/api/v1");
+		loadedAiApiKey = rc.getProperty("mcp.web.llm.apiKey", "");
+		loadedAiModel = aiModelField.getText() == null ? "" : aiModelField.getText().trim();
+		aiBaseUrlField.setText(loadedAiBaseUrl);
+		aiApiKeyField.setText(loadedAiApiKey);
+	}
+
+	private static int aiBackendIndex(final String backend) {
+		if ("copilot_cli".equalsIgnoreCase(backend)) {
+			return 1;
+		}
+		if ("cursor_cli".equalsIgnoreCase(backend)) {
+			return 2;
+		}
+		if ("openai".equalsIgnoreCase(backend) || "openai_compatible".equalsIgnoreCase(backend)) {
+			return 3;
+		}
+		return 0;
+	}
+
+	private static String aiBackendId(final int index) {
+		if (index == 1) {
+			return "copilot_cli";
+		}
+		if (index == 2) {
+			return "cursor_cli";
+		}
+		if (index == 3) {
+			return "openai";
+		}
+		return "openrouter";
+	}
+
+	private static String passwordStatus(final String password) {
+		if (password == null || password.length() == 0) {
+			return "\u5c1a\u672a\u8bbe\u7f6e\u52a0\u5bc6\u5bc6\u7801";
+		}
+		if (password.length() == 1) {
+			return "\u5df2\u8bbe\u7f6e\uff1a" + password;
+		}
+		return "\u5df2\u8bbe\u7f6e\uff1a" + password.charAt(0) + "\u00b7\u00b7\u00b7" + password.charAt(password.length() - 1);
 	}
 
 	private void suggestConfigIfBlank() {
@@ -1455,7 +1708,8 @@ public final class ProductSettingsDialog extends JDialog {
 	private boolean applyChanges(final boolean firstRun) {
 		final String encryptPassword = passwordValue(encryptPasswordField);
 		final String encryptConfirm = passwordValue(encryptConfirmField);
-		if (!encryptPassword.equals(encryptConfirm)) {
+		final boolean changeEncryptPassword = encryptPassword.length() > 0 || encryptConfirm.length() > 0;
+		if (changeEncryptPassword && !encryptPassword.equals(encryptConfirm)) {
 			JOptionPane.showMessageDialog(this, TextUtils.getText("encryption.settings.mismatch"), getTitle(),
 			        JOptionPane.ERROR_MESSAGE);
 			return false;
@@ -1517,8 +1771,13 @@ public final class ProductSettingsDialog extends JDialog {
 		final ResourceController rc = ResourceController.getResourceController();
 		final String tagline = windowTaglineField.getText() == null ? "" : windowTaglineField.getText().trim();
 		rc.setProperty(PROP_WINDOW_TAGLINE, tagline);
+		rc.setProperty("clipboard.history.enabled", clipboardHistoryEnabled.isSelected() ? "true" : "false");
+		rc.setProperty("clipboard.history.maxRows", String.valueOf(((Number) clipboardMaxRows.getValue()).intValue()));
+		rc.setProperty("clipboard.history.maxTextLength", String.valueOf(((Number) clipboardMaxChars.getValue()).intValue()));
+		rc.setProperty(FinanceLedgerService.PROP_ENABLED, financeEnabled.isSelected() ? "true" : "false");
 		rc.setProperty(FinanceLedgerService.PROP_MAP_PATH,
 		        financeMapField.getText() == null ? "" : financeMapField.getText().trim());
+		applyAiSettings(rc);
 		rc.setProperty(PROP_INBOX_DIRECTORY, inboxDirField.getText() == null ? "" : inboxDirField.getText().trim());
 		rc.setProperty(PROP_INBOX_FILENAME,
 		        inboxFileField.getText() == null || inboxFileField.getText().trim().length() == 0
@@ -1537,7 +1796,9 @@ public final class ProductSettingsDialog extends JDialog {
 		}
 
 		MindMapDataRootResolver.markSetupCompleted();
-		EncryptionConfig.setPassword(encryptPassword);
+		if (changeEncryptPassword) {
+			EncryptionConfig.setPassword(encryptPassword);
+		}
 		TodoistSettingsAction.save(passwordValue(todoistTokenField), todoistProjectField.getText(),
 		        todoistProjectIdField.getText(), todoistImportField.getText(), todoistAuto.isSelected(),
 		        ((Integer) todoistInterval.getValue()).intValue(), this);
@@ -1631,6 +1892,64 @@ public final class ProductSettingsDialog extends JDialog {
 		box.setFont(DocearUiTheme.font(12f));
 		box.setForeground(DocearUiTheme.TEXT);
 		panel.add(box, c);
+	}
+
+	private void applyAiSettings(final ResourceController rc) {
+		rc.setProperty("ai.enabled", aiEnabled.isSelected() ? "true" : "false");
+		rc.setProperty("ai.offer.openrouter", aiOfferOpenRouter.isSelected() ? "true" : "false");
+		rc.setProperty("ai.offer.copilot_cli", aiOfferCopilot.isSelected() ? "true" : "false");
+		rc.setProperty("ai.offer.cursor_cli", aiOfferCursor.isSelected() ? "true" : "false");
+		String backendId = aiBackendId(aiBackendCombo.getSelectedIndex());
+		if (!aiOfferMatches(backendId)) {
+			if (aiOfferOpenRouter.isSelected()) {
+				backendId = "openrouter";
+			}
+			else if (aiOfferCopilot.isSelected()) {
+				backendId = "copilot_cli";
+			}
+			else if (aiOfferCursor.isSelected()) {
+				backendId = "cursor_cli";
+			}
+		}
+		rc.setProperty("ai.backend", backendId);
+		final String model = aiModelField.getText() == null ? "" : aiModelField.getText().trim();
+		rc.setProperty("ai.model", model);
+		rc.setProperty("ai.cursor.model", aiCursorModelField.getText() == null ? "" : aiCursorModelField.getText().trim());
+		rc.setProperty("ai.copilot.model",
+		        aiCopilotModelField.getText() == null ? "" : aiCopilotModelField.getText().trim());
+		final String base = aiBaseUrlField.getText() == null ? "" : aiBaseUrlField.getText().trim();
+		final String key = passwordValue(aiApiKeyField);
+		final boolean llmChanged = !base.equals(loadedAiBaseUrl == null ? "" : loadedAiBaseUrl.trim())
+		        || !key.equals(loadedAiApiKey == null ? "" : loadedAiApiKey)
+		        || !model.equals(loadedAiModel == null ? "" : loadedAiModel);
+		if (llmChanged) {
+			final String savedBase = base.length() == 0 ? "https://openrouter.ai/api/v1" : base;
+			final String savedModel = model.length() == 0 ? "openai/gpt-4o-mini" : model;
+			rc.setProperty("mcp.web.llm.baseUrl", savedBase);
+			final boolean keyChanged = !key.equals(loadedAiApiKey == null ? "" : loadedAiApiKey);
+			if (keyChanged) {
+				rc.setProperty("mcp.web.llm.apiKey", key);
+			}
+			rc.setProperty("mcp.web.llm.model", savedModel);
+			mcpLlmBaseUrlField.setText(savedBase);
+			if (keyChanged) {
+				mcpLlmApiKeyField.setText(key);
+			}
+			mcpLlmModelField.setText(savedModel);
+			final McpRuntimeFacade.Backend llmBackend = McpRuntimeFacade.get();
+			if (llmBackend != null) {
+				llmBackend.syncLlmFromProductSettings(savedBase, keyChanged ? key : loadedAiApiKey, savedModel);
+			}
+		}
+		try {
+			final Class controllerClass = Class.forName("org.docear.plugin.ai.DocearAiController");
+			final Object controller = controllerClass.getMethod("getController", new Class[0]).invoke(null, new Object[0]);
+			if (controller != null) {
+				controllerClass.getMethod("reloadBackend", new Class[0]).invoke(controller, new Object[0]);
+			}
+		}
+		catch (Exception ignore) {
+		}
 	}
 
 	private void applyMcpRuntimeProperties() {
@@ -1769,6 +2088,107 @@ public final class ProductSettingsDialog extends JDialog {
 			sb.append(Integer.toHexString(v));
 		}
 		return sb.toString();
+	}
+
+	private static int boundedInt(final String raw, final int min, final int max, final int fallback) {
+		try {
+			final int value = Integer.parseInt(raw == null ? "" : raw.trim());
+			if (value < min) {
+				return min;
+			}
+			if (value > max) {
+				return max;
+			}
+			return value;
+		}
+		catch (Exception e) {
+			return fallback;
+		}
+	}
+
+	private boolean aiOfferMatches(final String backendId) {
+		if ("copilot_cli".equals(backendId)) {
+			return aiOfferCopilot.isSelected();
+		}
+		if ("cursor_cli".equals(backendId)) {
+			return aiOfferCursor.isSelected();
+		}
+		return aiOfferOpenRouter.isSelected();
+	}
+
+	private void openPromptMindMap() {
+		try {
+			final Class configClass = Class.forName("org.docear.plugin.ai.DocearAiConfig");
+			final Object config = configClass.newInstance();
+			final String path = String.valueOf(configClass.getMethod("getPromptTemplateFile", new Class[0]).invoke(config, new Object[0]));
+			final File file = new File(path);
+			final Class storeClass = Class.forName("org.docear.plugin.ai.prompt.AiPromptTemplateStore");
+			final Object store = storeClass.getConstructor(new Class[] { File.class }).newInstance(new Object[] { file });
+			storeClass.getMethod("ensureTemplateFileExists", new Class[0]).invoke(store, new Object[0]);
+			Controller.getCurrentModeController().getMapController().newMap(org.freeplane.core.util.Compat.fileToUrl(file));
+		}
+		catch (Exception ex) {
+			JOptionPane.showMessageDialog(this, ex.getMessage() == null ? "打不开提示词导图" : ex.getMessage(),
+			        getTitle(), JOptionPane.WARNING_MESSAGE);
+		}
+	}
+
+	private void refreshTimelineContactLabel() {
+		final long when = readContactMillis("timeline-last-contact.txt");
+		if (when <= 0L) {
+			timelineLastContactLabel.setText("\u6700\u8fd1\u901a\u8baf\uff1a\u8fd8\u6ca1\u6709");
+			return;
+		}
+		final String clock = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date(when));
+		timelineLastContactLabel.setText("\u6700\u8fd1\u901a\u8baf\uff1a" + clock + "\uff08" + relativeContact(when) + "\uff09");
+	}
+
+	private static long readContactMillis(final String fileName) {
+		final File dir = org.freeplane.core.util.MindMapDataRootResolver.getApplicationConfigDirectory();
+		if (dir == null) {
+			return 0L;
+		}
+		final File store = new File(dir, fileName);
+		if (!store.isFile()) {
+			return 0L;
+		}
+		java.io.BufferedReader reader = null;
+		try {
+			reader = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.FileInputStream(store), "UTF-8"));
+			final String line = reader.readLine();
+			return line == null ? 0L : Long.parseLong(line.trim());
+		}
+		catch (Exception ignored) {
+			return 0L;
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+	}
+
+	private static String relativeContact(final long when) {
+		long seconds = (System.currentTimeMillis() - when) / 1000L;
+		if (seconds < 0L) {
+			seconds = 0L;
+		}
+		if (seconds < 60L) {
+			return seconds + "\u79d2\u524d";
+		}
+		final long minutes = seconds / 60L;
+		if (minutes < 60L) {
+			return minutes + "\u5206\u949f\u524d";
+		}
+		final long hours = minutes / 60L;
+		if (hours < 24L) {
+			return hours + "\u5c0f\u65f6\u524d";
+		}
+		return (hours / 24L) + "\u5929\u524d";
 	}
 
 	private static boolean isTrue(final String value) {

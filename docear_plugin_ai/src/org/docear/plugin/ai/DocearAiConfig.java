@@ -58,24 +58,50 @@ public class DocearAiConfig {
     public DocearAiConfig() {
     }
 
+    public boolean isBackendOffered(final String backendType) {
+        final String key;
+        if ("copilot_cli".equalsIgnoreCase(backendType)) {
+            key = "ai.offer.copilot_cli";
+        }
+        else if ("cursor_cli".equalsIgnoreCase(backendType)) {
+            key = "ai.offer.cursor_cli";
+        }
+        else {
+            key = "ai.offer.openrouter";
+        }
+        final String value = ResourceController.getResourceController().getProperty(key, "true");
+        return value == null || !"false".equalsIgnoreCase(value.trim());
+    }
+
     public boolean isAiEnabled() {
-        return ResourceController.getResourceController().getBooleanProperty(PROPERTY_AI_ENABLED);
+        final String value = ResourceController.getResourceController().getProperty(PROPERTY_AI_ENABLED, "true");
+        return value == null || !"false".equalsIgnoreCase(value.trim());
     }
 
     public String getBackendType() {
         final String configured = ResourceController.getResourceController().getProperty(PROPERTY_AI_BACKEND, "");
-        if (configured != null && configured.trim().length() > 0) {
+        if (configured != null && configured.trim().length() > 0 && isBackendOffered(configured.trim())) {
             return configured.trim();
         }
         // Prefer shared OpenRouter / webchat LLM when available.
         try {
-            if (org.docear.plugin.core.settings.McpRuntimeFacade.safeIsLlmConfigured()) {
+            if (isBackendOffered("openrouter")
+                    && org.docear.plugin.core.settings.McpRuntimeFacade.safeIsLlmConfigured()) {
                 return "openrouter";
             }
         }
         catch (Exception ignored) {
         }
-        return "copilot_cli";
+        if (isBackendOffered("copilot_cli")) {
+            return "copilot_cli";
+        }
+        if (isBackendOffered("cursor_cli")) {
+            return "cursor_cli";
+        }
+        if (isBackendOffered("openrouter")) {
+            return "openrouter";
+        }
+        return configured != null && configured.trim().length() > 0 ? configured.trim() : "copilot_cli";
     }
 
     public void setBackendType(final String backendType) {

@@ -29,6 +29,7 @@ import org.freeplane.features.url.mindmapmode.MFileManager;
  * Central business logic for the personal-finance mind map ledger.
  */
 public final class FinanceLedgerService {
+	public static final String PROP_ENABLED = "finance.enabled";
 	public static final String PROP_MAP_PATH = "finance.map.path";
 	public static final String DEFAULT_FILENAME = "个人财务.mm";
 
@@ -45,6 +46,16 @@ public final class FinanceLedgerService {
 	private static volatile boolean closingAllMaps;
 
 	private FinanceLedgerService() {
+	}
+
+	public static boolean isEnabled() {
+		try {
+			final String value = ResourceController.getResourceController().getProperty(PROP_ENABLED, "true");
+			return value == null || !"false".equalsIgnoreCase(value.trim());
+		}
+		catch (Exception e) {
+			return true;
+		}
 	}
 
 	public static File resolveFinanceMapFile() {
@@ -92,6 +103,9 @@ public final class FinanceLedgerService {
 	 * During application quit ({@link #isClosingAllMaps()}), never opens or creates a map.
 	 */
 	public static MapModel ensureFinanceMap() {
+		if (!isEnabled()) {
+			return null;
+		}
 		final File file = resolveFinanceMapFile();
 		try {
 			final MapModel open = findOpenFinanceMap(file);
@@ -1138,6 +1152,9 @@ public final class FinanceLedgerService {
 	 * (sidebar refresh and read paths must not reopen 个人财务.mm during quit).
 	 */
 	private static MapModel preferOpenFinanceMap() {
+		if (!isEnabled()) {
+			return null;
+		}
 		final File file = resolveFinanceMapFile();
 		final MapModel open = findOpenFinanceMap(file);
 		if (open != null) {

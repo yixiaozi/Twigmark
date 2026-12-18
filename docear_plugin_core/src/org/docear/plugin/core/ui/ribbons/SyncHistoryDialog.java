@@ -18,6 +18,7 @@ import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -32,6 +33,7 @@ import org.docear.plugin.core.auth.TwigmarkAuthClient;
 import org.freeplane.core.util.MindMapDataRootResolver;
 import org.freeplane.features.help.FileTextCompareDialog;
 import org.freeplane.features.help.MindMapCompareDialog;
+import org.freeplane.features.help.SyncFileRestore;
 import org.freeplane.view.swing.features.git.GitLibraryPublisher;
 
 /** Lists sync commits, and the website files beside the Git commit from the same moment. */
@@ -71,6 +73,12 @@ final class SyncHistoryDialog extends JDialog {
 				compareSelected();
 			}
 		});
+		final JButton restoreButton = new JButton("恢复这一份");
+		restoreButton.addActionListener(new java.awt.event.ActionListener() {
+			public void actionPerformed(final java.awt.event.ActionEvent e) {
+				restoreSelected();
+			}
+		});
 		fileList.addMouseListener(new java.awt.event.MouseAdapter() {
 			public void mouseClicked(final java.awt.event.MouseEvent e) {
 				if (e.getClickCount() == 2) {
@@ -91,6 +99,7 @@ final class SyncHistoryDialog extends JDialog {
 		fileTitle.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
 		final JPanel fileButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
 		fileButtons.add(compareButton);
+		fileButtons.add(restoreButton);
 		filePanel.add(fileTitle, BorderLayout.NORTH);
 		filePanel.add(new JScrollPane(fileList), BorderLayout.CENTER);
 		filePanel.add(fileButtons, BorderLayout.SOUTH);
@@ -366,6 +375,56 @@ final class SyncHistoryDialog extends JDialog {
 				}
 			}
 		}, "twigmark-sync-compare").start();
+	}
+
+	private void restoreSelected() {
+		final Object value = fileList.getSelectedValue();
+		if (!(value instanceof ListedFile)) {
+			detail.append("\n\n先在下面的列表里选一个文件。");
+			return;
+		}
+		final ListedFile file = (ListedFile) value;
+		final int row = table.getSelectedRow();
+		final String version = row >= 0 && row < rows.size() ? ((Row) rows.get(row)).version : "当时";
+		final int answer = JOptionPane.showConfirmDialog(this,
+		        "只把「" + file.path + "」恢复成 " + version + " 的内容。\n当前文件会先备份，其他文件不动。",
+		        "恢复这一份", JOptionPane.OK_CANCEL_OPTION);
+		if (answer != JOptionPane.OK_OPTION) {
+			return;
+		}
+		new Thread(new Runnable() {
+			public void run() {
+				String message;
+				try {
+					final File root = MindMapDataRootResolver.getWorkingDirectory();
+					final File current = new File(root, file.path.replace('/', File.separatorChar));
+					final File past = File.createTempFile("twigmark-restore-",
+					        file.path.toLowerCase().endsWith(".mm") ? ".mm" : ".bin");
+					past.deleteOnExit();
+					if (file.blobHash.length() > 0) {
+						new TwigmarkAuthClient().saveBlob(file.blobHash, past);
+					}
+					else if (!GitLibraryPublisher.exportFile(root, file.gitHash, file.path, past)) {
+						throw new IllegalStateException("没有读到这一版的文件");
+					}
+					final byte[] data = java.nio.file.Files.readAllBytes(past.toPath());
+					SyncFileRestore.saveIfOpen(current);
+					final File backup = SyncFileRestore.backup(current);
+					SyncFileRestore.replace(current, data);
+					message = backup == null ? "已恢复这一份。" : "已恢复这一份。原来的文件备份在 " + backup.getAbsolutePath();
+				}
+				catch (Exception ex) {
+					message = "没有恢复：" + (ex.getMessage() == null ? "" : ex.getMessage());
+				}
+				final String shown = message;
+				SwingUtilities.invokeLater(new Runnable() {
+					public void run() {
+						detail.append("\n\n" + shown);
+						detail.setCaretPosition(detail.getDocument().getLength());
+					}
+				});
+			}
+		}, "twigmark-sync-restore").start();
 	}
 
 	private static String formatTime(final SimpleDateFormat format, final long createdAt) {

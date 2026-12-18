@@ -2,19 +2,10 @@
 <preferences_structure>
 <tabbed_pane>
     <tab name="Environment">
-        <separator name="single_instance_mode">
-            <boolean name = "single_instance"/>
-            <boolean name = "single_instance_force"/>
-        </separator>
         <separator name="language">
        	    <languages name = "language" />
         </separator>
         <separator name = "files">
-            <number name = "last_opened_list_length" min="1" max="50"/> 
-            <boolean name = "load_last_map"/>
-            <boolean name = "load_last_maps"/>
-            <boolean name = "always_load_last_maps"/>
-            <boolean name = "experimental_file_locking_on"/>
             <path name = "standard_template"/>
         </separator>
         <separator name = "automatic_save">
@@ -42,47 +33,10 @@
             </combo>
             <number name="max_displayed_node_count" min="1"/> 
         </separator>
-       <separator name="hyperlink_types">        
-            <combo name="links">
-                <choice value="relative"/>
-                <choice value="absolute"/>
-            </combo>
-        </separator>
-        <separator name = "cache">
-        	<combo name = "image_cache">
-        		<choice value = "ic_disable"/>
-        		<choice value = "ic_file"/>
-        		<choice value = "ic_ram"/>
-        	</combo>
-        </separator>
-        <separator name = "updates">
-        	<boolean name = "check_updates_automatically"/>
-        </separator>
-        <separator name="org.freeplane.plugin.bugreport">
-       	    <combo name = "org.freeplane.plugin.bugreport">
-                <choice value="org.freeplane.plugin.bugreport.allowed"/>
-                <choice value="org.freeplane.plugin.bugreport.denied"/>
-                <choice value="org.freeplane.plugin.bugreport.ask"/>
-            </combo>
-            <string name="org.freeplane.plugin.bugreport.userid"/>
-        </separator>
     </tab>
     <tab name="Appearance">
         <separator name="look_and_feel">
             <group name="lookandfeel"/>
-            <combo name="ui_density">
-                <choice value="comfortable"/>
-                <choice value="compact"/>
-            </combo>
-            <boolean name="apply_system_screen_resolution"/>
-            <number name="user_defined_screen_resolution" min="72" max="1200"/>
-            <boolean name="use_tabbed_pane"/>
-            <boolean name="resources_use_default_font_for_notes_too"/>
-            <boolean name="resources_use_margin_top_zero_for_notes"/>
-            <number name="max_menu_item_count" min="10"/>
-        </separator>
-        <separator name="status">
-            <boolean name="display_node_id"/>
         </separator>
          <separator name="default_colors">
             <color name="revision_color"/>
@@ -94,9 +48,6 @@
             <boolean name="standarddrawrectangleforselection"/>
             <color name="standardselectednoderectanglecolor"/>
             <color name="standardselectednodecolor"/>
-        </separator>
-        <separator name="root_node_appearance">        
-            <boolean name="use_common_out_point_for_root_node"/>
         </separator>
         <separator name="anti_alias">        
             <combo name="antialias">
@@ -228,32 +179,6 @@
         		<choice value="PASTE_HTML"/>
         		<choice value="PASTE_PLAIN_TEXT"/>
         	</combo>
-        </separator>
-    </tab>
-
-    <tab name="Docear">
-        <separator name="working_directory">
-            <path name="org.docear.working.directory" dir="true"/>
-        </separator>
-        <separator name="mcp">
-            <boolean name="mcp.enabled"/>
-            <string name="mcp.host"/>
-            <number name="mcp.port" min="1" max="65535"/>
-            <boolean name="mcp.readonly"/>
-            <boolean name="mcp.cursorPlugin.sync.enabled"/>
-            <boolean name="mcp.audit.enabled"/>
-        </separator>
-        <separator name="finance">
-            <path name="finance.map.path"/>
-        </separator>
-        <separator name="clipboard_history">
-            <boolean name="clipboard.history.enabled"/>
-            <number name="clipboard.history.maxRows" min="50" max="20000"/>
-            <number name="clipboard.history.maxTextLength" min="200" max="100000"/>
-        </separator>
-        <separator name="quickcapture">
-            <path name="quickcapture.inbox_directory" dir="true"/>
-            <string name="quickcapture.inbox_filename"/>
         </separator>
     </tab>
 

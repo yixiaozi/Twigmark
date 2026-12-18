@@ -611,7 +611,7 @@ public class AiChatSidebar extends JPanel {
         suppressModelEvents = true;
         try {
             final DocearAiConfig config = new DocearAiConfig();
-            backendSelect.setSelectedIndex(backendIndex(config.getBackendType()));
+            rebuildBackendChoices(config);
             profileSelect.setEnabled(true);
             if (isCliSelected()) {
                 showCliModels(CliModelCatalog.readCache(selectedBackendType()), config.getCliModel(selectedBackendType()));
@@ -772,25 +772,48 @@ public class AiChatSidebar extends JPanel {
     }
 
     private boolean isCliSelected() {
-        return backendSelect.getSelectedIndex() > 0;
+        return !"openrouter".equals(selectedBackendType());
+    }
+
+    private void rebuildBackendChoices(final DocearAiConfig config) {
+        final String current = config.getBackendType();
+        backendSelect.removeAllItems();
+        if (config.isBackendOffered("openrouter")) {
+            backendSelect.addItem("OpenRouter / \u517c\u5bb9");
+        }
+        if (config.isBackendOffered("copilot_cli")) {
+            backendSelect.addItem("Copilot CLI");
+        }
+        if (config.isBackendOffered("cursor_cli")) {
+            backendSelect.addItem("Cursor CLI");
+        }
+        if (backendSelect.getItemCount() == 0) {
+            backendSelect.addItem("OpenRouter / \u517c\u5bb9");
+        }
+        final int index = indexOfBackend(current);
+        backendSelect.setSelectedIndex(index < 0 ? 0 : index);
     }
 
     private String selectedBackendType() {
-        if (backendSelect.getSelectedIndex() == 2) {
+        final Object item = backendSelect.getSelectedItem();
+        final String text = item == null ? "" : String.valueOf(item);
+        if (text.indexOf("Cursor") >= 0) {
             return "cursor_cli";
         }
-        if (backendSelect.getSelectedIndex() == 1) {
+        if (text.indexOf("Copilot") >= 0) {
             return "copilot_cli";
         }
         return "openrouter";
     }
 
-    private static int backendIndex(String backend) {
-        if ("cursor_cli".equalsIgnoreCase(backend)) {
-            return 2;
-        }
-        if ("copilot_cli".equalsIgnoreCase(backend)) {
-            return 1;
+    private int indexOfBackend(final String backend) {
+        final String needle = "cursor_cli".equalsIgnoreCase(backend) ? "Cursor"
+                : ("copilot_cli".equalsIgnoreCase(backend) ? "Copilot" : "OpenRouter");
+        for (int i = 0; i < backendSelect.getItemCount(); i++) {
+            final Object item = backendSelect.getItemAt(i);
+            if (item != null && String.valueOf(item).indexOf(needle) >= 0) {
+                return i;
+            }
         }
         return 0;
     }

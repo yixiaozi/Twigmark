@@ -51,6 +51,7 @@ public class ToggleToolbarAction extends AFreeplaneAction {
 		final boolean wasVisible = resourceController.getBooleanProperty(propertyName);
 		final boolean visible = !wasVisible;
 		resourceController.setProperty(propertyName, visible);
+		resourceController.saveApplicationFlagsOnly();
 		setVisible(toolBar, visible);
 	}
 	

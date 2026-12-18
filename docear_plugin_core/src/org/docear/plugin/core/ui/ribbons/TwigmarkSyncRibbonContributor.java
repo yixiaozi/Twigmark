@@ -31,6 +31,7 @@ import org.freeplane.view.swing.features.git.GitLibraryPublisher;
 import org.freeplane.view.swing.features.git.GitTabPanel;
 import org.freeplane.core.util.TextUtils;
 import org.freeplane.features.help.MindMapCompareDialog;
+import org.freeplane.features.help.MindMapMergeDialog;
 import org.pushingpixels.flamingo.api.common.HorizontalAlignment;
 import org.pushingpixels.flamingo.api.common.JCommandButton;
 import org.pushingpixels.flamingo.api.common.RichTooltip;
@@ -291,6 +292,9 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 						public void run() {
 							setButtonsEnabled(true);
 							refreshLabel();
+							final java.awt.Frame owner = (java.awt.Frame) SwingUtilities.getAncestorOfClass(
+							        java.awt.Frame.class, syncButton);
+							MindMapMergeDialog.showPending(owner);
 						}
 					});
 				}

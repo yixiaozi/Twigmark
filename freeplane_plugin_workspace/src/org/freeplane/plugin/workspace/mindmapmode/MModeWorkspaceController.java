@@ -362,6 +362,22 @@ public class MModeWorkspaceController extends AWorkspaceModeExtension {
 //	}
 	
 	private void setupModel(ModeController modeController) {
+		org.freeplane.core.resources.ResourceController.getResourceController().addPropertyChangeListener(
+		        new org.freeplane.core.resources.IFreeplanePropertyListener() {
+			        public void propertyChanged(final String propertyName, final String newValue, final String oldValue) {
+				        if (!"finance.enabled".equals(propertyName)) {
+					        return;
+				        }
+				        javax.swing.SwingUtilities.invokeLater(new Runnable() {
+					        public void run() {
+						        if (sideTabs == null) {
+							        return;
+						        }
+						        rebuildSideTabs(getSelectedSideTabId());
+					        }
+				        });
+			        }
+		        });
 		NodePinsMetricsPublisher.install();
 		TextController.getController(modeController).addTextTransformer(new TagChipContentTransformer());
 		TagColorStore.getInstance().addChangeListener(new Runnable() {
@@ -1020,9 +1036,13 @@ public class MModeWorkspaceController extends AWorkspaceModeExtension {
 	private List<String> visibleSideTabIds() {
 		final List<String> visible = new ArrayList<String>();
 		for (final String tabId : sideTabOrder) {
-			if (!sideTabHidden.contains(tabId)) {
-				visible.add(tabId);
+			if (sideTabHidden.contains(tabId)) {
+				continue;
 			}
+			if (TAB_FINANCE.equals(tabId) && !org.freeplane.view.swing.features.finance.FinanceLedgerService.isEnabled()) {
+				continue;
+			}
+			visible.add(tabId);
 		}
 		if (visible.isEmpty()) {
 			visible.add(TAB_WORKSPACE);

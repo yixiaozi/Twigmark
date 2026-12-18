@@ -31,6 +31,11 @@ public class AiGenerateSubNodesAction extends AFreeplaneAction {
 
     @Override
     public void actionPerformed(ActionEvent e) {
+        if (!new org.docear.plugin.ai.DocearAiConfig().isAiEnabled()) {
+            JOptionPane.showMessageDialog(null, "AI 已关闭，可在设置的 AI 页打开。", "AI",
+                    JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         NodeModel selectedNode = Controller.getCurrentController().getSelection().getSelected();
         if (selectedNode == null) {
             LogUtils.warn("No node selected for AI generation.");

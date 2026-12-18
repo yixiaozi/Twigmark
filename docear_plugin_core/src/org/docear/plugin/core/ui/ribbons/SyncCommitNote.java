@@ -169,6 +169,15 @@ final class SyncCommitNote {
 
 	private static String askAi(final String prompt) {
 		try {
+			final String enabled = org.freeplane.core.resources.ResourceController.getResourceController()
+			        .getProperty("ai.enabled", "true");
+			if (enabled != null && "false".equalsIgnoreCase(enabled.trim())) {
+				return "";
+			}
+		}
+		catch (Exception ignore) {
+		}
+		try {
 			final Class controllerClass = Class.forName("org.docear.plugin.ai.DocearAiController");
 			final Object controller = controllerClass.getMethod("getController", new Class[0]).invoke(null, new Object[0]);
 			if (controller == null) {

@@ -1,6 +1,8 @@
 package org.docear.plugin.core.ui.ribbons;
 
 import java.awt.AWTEvent;
+import java.awt.Cursor;
+import java.net.URL;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -21,6 +23,7 @@ import javax.swing.BorderFactory;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -32,7 +35,9 @@ import javax.swing.Timer;
 import org.docear.plugin.core.auth.TwigmarkAuthClient;
 import org.docear.plugin.core.auth.TwigmarkSyncSnapshot;
 import org.freeplane.core.ui.components.UITools;
+import org.freeplane.core.util.Compat;
 import org.freeplane.core.util.MindMapDataRootResolver;
+import org.freeplane.features.mode.Controller;
 import org.freeplane.features.help.FileTextCompareDialog;
 import org.freeplane.features.help.MindMapCompareDialog;
 import org.pushingpixels.flamingo.api.common.JCommandButton;
@@ -42,6 +47,10 @@ import org.pushingpixels.flamingo.api.common.JCommandButton;
  */
 final class UncommittedFilesPopup {
 	private static final int LIMIT = 200;
+	private static final int ROW_HEIGHT = 30;
+	private static final int MAX_POPUP_HEIGHT = 720;
+	private static final int ACTION_WIDTH = 44;
+	private static final Color LINK = new Color(0x1D, 0x4E, 0xD8);
 	private JWindow window;
 	private JList list;
 	private JScrollPane filePane;
@@ -193,7 +202,7 @@ final class UncommittedFilesPopup {
 		model = new DefaultListModel();
 		list = new JList(model);
 		list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-		list.setFixedCellHeight(26);
+		list.setFixedCellHeight(ROW_HEIGHT);
 		list.setBackground(Color.WHITE);
 		list.setCellRenderer(new DefaultListCellRenderer() {
 			private static final long serialVersionUID = 1L;
@@ -202,34 +211,39 @@ final class UncommittedFilesPopup {
 			        final boolean selected, final boolean focus) {
 				final JPanel row = new JPanel(new BorderLayout(16, 0));
 				row.setOpaque(true);
-				if (index == hoverRow) {
-					row.setBackground(new Color(214, 232, 250));
-				}
-				else if (index % 2 == 0) {
-					row.setBackground(Color.WHITE);
-				}
-				else {
-					row.setBackground(new Color(0xF1, 0xF5, 0xF9));
-				}
-				row.setBorder(BorderFactory.createCompoundBorder(
-				        BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(0xE2, 0xE8, 0xF0)),
-				        BorderFactory.createEmptyBorder(0, 10, 0, 12)));
 				final boolean header = !(value instanceof TwigmarkSyncSnapshot.Change);
-				if (header) {
-					row.setBackground(new Color(0xE8, 0xEE, 0xF4));
-				}
+				row.setBackground(header ? new Color(0xE5, 0xE5, 0xE5) : Color.WHITE);
+				row.setBorder(BorderFactory.createCompoundBorder(
+				        BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(0xE0, 0xE0, 0xE0)),
+				        BorderFactory.createEmptyBorder(0, 10, 0, 12)));
 				final JLabel name = new JLabel(rowName(value));
 				name.setOpaque(false);
 				name.setForeground(header ? new Color(0x33, 0x41, 0x55) : Color.BLACK);
 				if (header) {
 					name.setFont(name.getFont().deriveFont(java.awt.Font.BOLD));
 				}
-				final JLabel detail = new JLabel(rowDetail(value));
-				detail.setOpaque(false);
-				detail.setForeground(new Color(0x47, 0x55, 0x69));
-				detail.setHorizontalAlignment(JLabel.RIGHT);
+				final JPanel actions = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 8, 0));
+				actions.setOpaque(false);
+				if (value instanceof TwigmarkSyncSnapshot.Change) {
+					final String counts = rowDetail(value);
+					if (counts.length() > 0) {
+						final JLabel detail = new JLabel(counts);
+						detail.setOpaque(false);
+						detail.setForeground(new Color(0x33, 0x41, 0x55));
+						actions.add(detail);
+					}
+					actions.add(linkLabel("\u6253\u5f00"));
+					actions.add(linkLabel("\u5bf9\u6bd4"));
+				}
+				else if (value instanceof SectionHeader && ((SectionHeader) value).collapsible) {
+					final JLabel detail = new JLabel(rowDetail(value));
+					detail.setOpaque(false);
+					detail.setForeground(new Color(0x1E, 0x29, 0x3B));
+					detail.setFont(detail.getFont().deriveFont(java.awt.Font.BOLD, 16f));
+					actions.add(detail);
+				}
 				row.add(name, BorderLayout.CENTER);
-				row.add(detail, BorderLayout.EAST);
+				row.add(actions, BorderLayout.EAST);
 				return row;
 			}
 		});
@@ -244,6 +258,9 @@ final class UncommittedFilesPopup {
 					hoverRow = row;
 					list.repaint();
 				}
+				final Object hovered = row >= 0 ? model.getElementAt(row) : null;
+				final int action = hovered instanceof TwigmarkSyncSnapshot.Change ? actionAt(e.getPoint(), row) : 0;
+				list.setCursor(action == 0 ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 				if (row >= 0 && model.getElementAt(row) instanceof TwigmarkSyncSnapshot.Change) {
 					list.setToolTipText(((TwigmarkSyncSnapshot.Change) model.getElementAt(row)).path);
 				}
@@ -279,7 +296,13 @@ final class UncommittedFilesPopup {
 				if (!(value instanceof TwigmarkSyncSnapshot.Change)) {
 					return;
 				}
-				open((TwigmarkSyncSnapshot.Change) value);
+				final int action = actionAt(e.getPoint(), index);
+				if (action == 1) {
+					openLocal((TwigmarkSyncSnapshot.Change) value);
+				}
+				else if (action == 2) {
+					open((TwigmarkSyncSnapshot.Change) value);
+				}
 			}
 		});
 		final JPanel body = new JPanel(new BorderLayout());
@@ -289,7 +312,7 @@ final class UncommittedFilesPopup {
 		filePane.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
 		body.add(filePane, BorderLayout.CENTER);
 		window.getContentPane().add(body);
-		window.setSize(560, 80);
+		window.setSize(680, 80);
 	}
 
 	void setNodeCounts(final Map counts) {
@@ -305,12 +328,19 @@ final class UncommittedFilesPopup {
 			return ((TwigmarkSyncSnapshot.Change) value).toString();
 		}
 		if (value instanceof SectionHeader) {
-			return ((SectionHeader) value).label(configSectionExpanded);
+			return ((SectionHeader) value).title + "  " + ((SectionHeader) value).count;
 		}
 		return String.valueOf(value);
 	}
 
 	private String rowDetail(final Object value) {
+		if (value instanceof SectionHeader) {
+			final SectionHeader header = (SectionHeader) value;
+			if (!header.collapsible) {
+				return "";
+			}
+			return configSectionExpanded ? "-" : "+";
+		}
 		if (!(value instanceof TwigmarkSyncSnapshot.Change)) {
 			return "";
 		}
@@ -356,8 +386,8 @@ final class UncommittedFilesPopup {
 			model.addElement("还有 " + omitted + " 个，这里先显示 " + shown + " 个");
 		}
 		final int rows = model.getSize();
-		final int height = Math.min(420, 16 + Math.max(rows, 1) * 24);
-		window.setSize(560, height);
+		final int height = Math.min(MAX_POPUP_HEIGHT, 24 + Math.max(rows, 1) * ROW_HEIGHT);
+		window.setSize(680, height);
 	}
 
 	/** @return shown file count, then files left out because of {@link #LIMIT}. */
@@ -395,12 +425,6 @@ final class UncommittedFilesPopup {
 			this.collapsible = collapsible;
 		}
 
-		String label(final boolean expanded) {
-			if (!collapsible) {
-				return title + "  " + count;
-			}
-			return title + "  " + count + (expanded ? "  ▾" : "  ▸");
-		}
 	}
 
 	static boolean isConfigPath(final String path) {
@@ -463,6 +487,54 @@ final class UncommittedFilesPopup {
 		}
 		final Point origin = component.getLocationOnScreen();
 		return new Rectangle(origin.x, origin.y, component.getWidth(), component.getHeight());
+	}
+
+	private static JLabel linkLabel(final String text) {
+		final JLabel label = new JLabel(text);
+		label.setOpaque(false);
+		label.setForeground(LINK);
+		label.setFont(label.getFont().deriveFont(java.awt.Font.PLAIN, 13f));
+		return label;
+	}
+
+	/** 1 = open, 2 = compare, 0 = elsewhere in the row. */
+	private int actionAt(final Point point, final int index) {
+		final Rectangle bounds = list.getCellBounds(index, index);
+		if (bounds == null || !bounds.contains(point)) {
+			return 0;
+		}
+		final int fromRight = bounds.x + bounds.width - point.x;
+		if (fromRight <= 12 + ACTION_WIDTH) {
+			return 2;
+		}
+		if (fromRight <= 12 + ACTION_WIDTH * 2 + 8) {
+			return 1;
+		}
+		return 0;
+	}
+
+	private void openLocal(final TwigmarkSyncSnapshot.Change change) {
+		final File root = MindMapDataRootResolver.getWorkingDirectory();
+		final File local = new File(root, change.path.replace('/', File.separatorChar));
+		if (!local.isFile()) {
+			JOptionPane.showMessageDialog(UITools.getFrame(), "本机没有这份文件：" + change.path, "打开",
+			        JOptionPane.INFORMATION_MESSAGE);
+			return;
+		}
+		hide();
+		try {
+			final URL url = Compat.fileToUrl(local);
+			if (change.path.toLowerCase().endsWith(".mm")) {
+				Controller.getCurrentModeController().getMapController().newMap(url);
+			}
+			else {
+				Controller.getCurrentController().getViewController().openDocument(url);
+			}
+		}
+		catch (Exception ex) {
+			JOptionPane.showMessageDialog(UITools.getFrame(),
+			        ex.getMessage() == null ? "打不开这份文件" : ex.getMessage(), "打开", JOptionPane.WARNING_MESSAGE);
+		}
 	}
 
 	private int openGeneration;

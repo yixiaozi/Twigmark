@@ -268,6 +268,9 @@ public final class TwigmarkSyncSnapshot {
 			writer.write("#commit\t");
 			writer.write(commitId == null ? "" : commitId);
 			writer.newLine();
+			writer.write("#synced\t");
+			writer.write(String.valueOf(System.currentTimeMillis()));
+			writer.newLine();
 			final Iterator it = current.entrySet().iterator();
 			while (it.hasNext()) {
 				final Map.Entry entry = (Map.Entry) it.next();

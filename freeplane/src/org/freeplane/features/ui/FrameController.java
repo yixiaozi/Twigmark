@@ -206,6 +206,7 @@ abstract public class FrameController implements ViewController {
 		nodeCountLabel.setHorizontalAlignment(JLabel.RIGHT);
 		statusPanel.add(statusLeft, BorderLayout.CENTER);
 		statusPanel.add(nodeCountLabel, BorderLayout.EAST);
+		new StatusResourceMonitor(nodeCountLabel).start();
 		statusInfos = new HashMap<String, Component>();
 		statusInfos.put(STANDARD_STATUS_INFO_KEY, status);
 //		this.controller = controller;
@@ -379,8 +380,6 @@ abstract public class FrameController implements ViewController {
 	
 	public void addStatusInfo(final String key, final String info, Icon icon, final String tooltip) {
 		if ("mapNodeCount".equals(key)) {
-			nodeCountLabel.setText(info == null ? "" : info);
-			nodeCountLabel.setVisible(info != null && info.length() > 0);
 			return;
 		}
 		JLabel label = (JLabel) statusInfos.get(key);
@@ -415,8 +414,6 @@ abstract public class FrameController implements ViewController {
 
 	public void removeStatus(final String key) {
 		if ("mapNodeCount".equals(key)) {
-			nodeCountLabel.setText("");
-			nodeCountLabel.setVisible(false);
 			return;
 		}
 		final Component oldComponent = statusInfos.remove(key);

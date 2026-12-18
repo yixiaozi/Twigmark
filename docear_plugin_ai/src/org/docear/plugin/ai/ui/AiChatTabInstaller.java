@@ -72,6 +72,15 @@ public final class AiChatTabInstaller {
 		}
 		try {
 			removeOrphanAiTabs(tabs, chatSidebar);
+			if (!new org.docear.plugin.ai.DocearAiConfig().isAiEnabled()) {
+				final int shown = indexOfComponent(tabs, chatSidebar);
+				if (shown >= 0) {
+					tabs.remove(shown);
+					MModeControllerFactory.refreshFormatTabTitles(tabs);
+				}
+				installed = true;
+				return true;
+			}
 
 			final int existing = indexOfComponent(tabs, chatSidebar);
 			if (existing >= 0) {

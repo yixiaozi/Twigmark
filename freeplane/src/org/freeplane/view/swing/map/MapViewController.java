@@ -1104,25 +1104,8 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 		tagline = tagline.trim();
 		final String title = tagline.length() == 0 ? "Twigmark" : "Twigmark  " + tagline;
 		controller.getViewController().setTitle(title);
-		final MapModel openMap = getModel();
-		if (openMap == null || openMap.getRootNode() == null) {
-			controller.getViewController().addStatusInfo("mapNodeCount", "");
-		}
-		else {
-			controller.getViewController().addStatusInfo("mapNodeCount",
-			        countNodes(openMap.getRootNode()) + " \u4e2a\u8282\u70b9");
-		}
 		// Rebuilding the mindmaps menu must not block Insert / first-dirty.
 		scheduleUpdateMapList(modeController);
-	}
-
-	private static int countNodes(final NodeModel node) {
-		int count = 1;
-		final List<NodeModel> children = node.getChildren();
-		for (int i = 0; i < children.size(); i++) {
-			count += countNodes(children.get(i));
-		}
-		return count;
 	}
 
 	private void scheduleUpdateMapList(final ModeController modeController) {

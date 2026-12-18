@@ -711,7 +711,10 @@ public class CoreConfiguration extends ALanguageController {
 		optionController.addPropertyLoadListener(new OptionPanelController.PropertyLoadListener() {
 			
 			public void propertiesLoaded(Collection<IPropertyControl> properties) {
-				((IPropertyControl) optionController.getPropertyControl("check_updates_automatically")).setEnabled(false);
+				final IPropertyControl control = (IPropertyControl) optionController.getPropertyControl("check_updates_automatically");
+				if (control != null) {
+					control.setEnabled(false);
+				}
 			}
 		});
 	}
@@ -720,7 +723,10 @@ public class CoreConfiguration extends ALanguageController {
 		final OptionPanelController optionController = Controller.getCurrentController().getOptionPanelController();		
 		optionController.addPropertyLoadListener(new OptionPanelController.PropertyLoadListener() {
 			public void propertiesLoaded(Collection<IPropertyControl> properties) {
-				((IPropertyControl) optionController.getPropertyControl("org.freeplane.plugin.bugreport")).setEnabled(false);
+				final IPropertyControl control = (IPropertyControl) optionController.getPropertyControl("org.freeplane.plugin.bugreport");
+				if (control != null) {
+					control.setEnabled(false);
+				}
 			}
 		});
 	}
@@ -811,6 +817,7 @@ public class CoreConfiguration extends ALanguageController {
 			resController.setProperty("status_visible", "false");
 			resController.setProperty("docear.ui.layout.defaults", "2026-07-layout2");
 		}
+		lockRemovedPreferenceDefaults(resController);
 		WorkspaceController.addAction(new DocearRenameAction());
 		JViewport viewport = (JViewport) Controller.getCurrentController().getMapViewManager().getViewport();
 		final OverlayViewport overlayViewport = new OverlayViewport(viewport);
@@ -826,6 +833,38 @@ public class CoreConfiguration extends ALanguageController {
 		MapMinimapOverlay.install();
 	}
 	
+	/** Preferences the user asked to freeze, then hide from the option panel. */
+	private void lockRemovedPreferenceDefaults(final ResourceController rc) {
+		setLocked(rc, "single_instance", "true");
+		setLocked(rc, "single_instance_force", "true");
+		setLocked(rc, "last_opened_list_length", "50");
+		setLocked(rc, "load_last_map", "true");
+		setLocked(rc, "load_last_maps", "true");
+		setLocked(rc, "always_load_last_maps", "true");
+		setLocked(rc, "experimental_file_locking_on", "false");
+		setLocked(rc, "links", "relative_to_workspace");
+		setLocked(rc, "image_cache", "ic_file");
+		setLocked(rc, "check_updates_automatically", "false");
+		setLocked(rc, "org.freeplane.plugin.bugreport", "org.freeplane.plugin.bugreport.denied");
+		setLocked(rc, "org.freeplane.plugin.bugreport.userid", "");
+		setLocked(rc, "ui_density", "comfortable");
+		setLocked(rc, "apply_system_screen_resolution", "true");
+		setLocked(rc, "user_defined_screen_resolution", "96");
+		setLocked(rc, "use_tabbed_pane", "true");
+		setLocked(rc, "resources_use_default_font_for_notes_too", "true");
+		setLocked(rc, "resources_use_margin_top_zero_for_notes", "true");
+		setLocked(rc, "max_menu_item_count", "32");
+		setLocked(rc, "display_node_id", "false");
+		setLocked(rc, "use_common_out_point_for_root_node", "false");
+	}
+
+	private static void setLocked(final ResourceController rc, final String key, final String value) {
+		final String current = rc.getProperty(key, null);
+		if (current == null || !current.equals(value)) {
+			rc.setProperty(key, value);
+		}
+	}
+
 	private void registerListeners(ModeController modeController) {
 		Controller.getCurrentController().getOptionPanelController().addPropertyLoadListener(new PropertyLoadListener());
 		Controller.getCurrentController().getResourceController().addPropertyChangeListener(new PropertyListener());

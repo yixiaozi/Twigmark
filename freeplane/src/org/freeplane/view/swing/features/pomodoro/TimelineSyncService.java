@@ -187,6 +187,7 @@ public final class TimelineSyncService {
 				}
 			}
 			if (pending.isEmpty()) {
+				rememberContact();
 				return new Result(true, null, 0, skipped, drafts.size());
 			}
 			final String token = login(settings);
@@ -202,12 +203,39 @@ public final class TimelineSyncService {
 				uploaded += batch.size();
 				saveLedger(ledger);
 			}
+			rememberContact();
 			return new Result(true, null, uploaded, skipped, drafts.size());
 		}
 		catch (final Exception e) {
 			LogUtils.warn("Timeline sync failed", e);
 			final String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
 			return new Result(false, message, 0, 0, 0);
+		}
+	}
+
+	private static void rememberContact() {
+		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
+		if (dir == null) {
+			return;
+		}
+		final File store = new File(dir, "timeline-last-contact.txt");
+		java.io.OutputStreamWriter writer = null;
+		try {
+			org.freeplane.core.util.FileWriteUnlock.prepare(store);
+			writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(store), "UTF-8");
+			writer.write(String.valueOf(System.currentTimeMillis()));
+			writer.write('\n');
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (writer != null) {
+				try {
+					writer.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
 		}
 	}
 
