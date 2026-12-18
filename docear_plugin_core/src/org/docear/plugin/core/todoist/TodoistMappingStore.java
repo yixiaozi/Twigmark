@@ -30,7 +30,7 @@ import org.freeplane.core.util.LogUtils;
  * Process-wide singleton: concurrent sync/import/auto-push previously opened separate in-memory
  * copies and last-writer-won on disk, dropping mappings.
  */
-final class TodoistMappingStore {
+public final class TodoistMappingStore {
 	private static final String FILE_NAME = "todoist-sync-map.properties";
 	private static final String REVERSE_PREFIX = "#task:";
 	private static final Object INSTANCE_LOCK = new Object();
@@ -39,6 +39,18 @@ final class TodoistMappingStore {
 	private final File storeFile;
 	private final Map mappings = new HashMap();
 	private final Map reverse = new HashMap();
+
+	/** Drop the in-memory copy and read the file again after a sync apply. */
+	public static void reloadAfterSync() {
+		synchronized (INSTANCE_LOCK) {
+			if (shared == null) {
+				return;
+			}
+			shared.mappings.clear();
+			shared.reverse.clear();
+			shared.load();
+		}
+	}
 
 	static TodoistMappingStore get() {
 		synchronized (INSTANCE_LOCK) {

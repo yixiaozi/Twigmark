@@ -6,6 +6,8 @@ import java.awt.Dimension;
 import java.awt.Window;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
+import java.beans.PropertyChangeEvent;
+import java.beans.PropertyChangeListener;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.URL;
@@ -57,6 +59,7 @@ public class RibbonBuilder {
 
 	private RibbonActionEventHandler raeHandler;
 	private boolean hoverTabSwitchInstalled = false;
+	private boolean toolsTaskDefaultInstalled = false;
 	
 	public RibbonBuilder(ModeController mode, JRibbon ribbon) {
 		structure = new StructureTree();
@@ -149,6 +152,7 @@ public class RibbonBuilder {
 			}
 		}
 		installHoverTabSwitch();
+		installToolsTaskDefault();
 		f.setMinimumSize(new Dimension(640,240));
 		f.pack();
 		
@@ -186,6 +190,25 @@ public class RibbonBuilder {
 		catch (Exception ignore) {
 			return null;
 		}
+	}
+
+	private void installToolsTaskDefault() {
+		if (toolsTaskDefaultInstalled) {
+			return;
+		}
+		toolsTaskDefaultInstalled = true;
+		ribbon.addPropertyChangeListener("minimized", new PropertyChangeListener() {
+			public void propertyChange(final PropertyChangeEvent evt) {
+				if (Boolean.FALSE.equals(evt.getNewValue())) {
+					selectToolsAndHelp();
+				}
+			}
+		});
+		selectToolsAndHelp();
+	}
+
+	private void selectToolsAndHelp() {
+		selectTaskByTitle(TextUtils.removeTranslateComment(TextUtils.getText("ribbon.tools_and_settings")));
 	}
 
 	private void selectTaskByTitle(String taskTitle) {

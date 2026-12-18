@@ -208,6 +208,20 @@ public class MapTagFilterPanel extends JPanel {
 
 		expanded = false;
 		add(collapsedBar, BorderLayout.CENTER);
+		TagColorStore.getInstance().addChangeListener(new Runnable() {
+			public void run() {
+				if (SwingUtilities.isEventDispatchThread()) {
+					rebuildChips();
+				}
+				else {
+					SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							rebuildChips();
+						}
+					});
+				}
+			}
+		});
 		refreshFromCurrentMap();
 	}
 

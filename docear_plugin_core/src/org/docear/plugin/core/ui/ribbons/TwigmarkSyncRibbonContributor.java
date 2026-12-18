@@ -1,15 +1,17 @@
 package org.docear.plugin.core.ui.ribbons;
 
-import java.awt.Component;
-import java.awt.Font;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.Graphics;
+import java.awt.GridLayout;
 import java.io.File;
+import java.net.URL;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
-import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -22,21 +24,49 @@ import org.docear.plugin.core.auth.TwigmarkSyncSnapshot;
 import org.freeplane.core.ui.ribbon.ARibbonContributor;
 import org.freeplane.core.ui.ribbon.IRibbonContributorFactory;
 import org.freeplane.core.ui.ribbon.RibbonBuildContext;
+import org.freeplane.core.resources.ResourceController;
 import org.freeplane.core.util.LogUtils;
 import org.freeplane.core.util.MindMapDataRootResolver;
+import org.freeplane.view.swing.features.git.GitLibraryPublisher;
+import org.freeplane.view.swing.features.git.GitTabPanel;
 import org.freeplane.core.util.TextUtils;
+import org.freeplane.features.help.MindMapCompareDialog;
+import org.pushingpixels.flamingo.api.common.HorizontalAlignment;
+import org.pushingpixels.flamingo.api.common.JCommandButton;
+import org.pushingpixels.flamingo.api.common.RichTooltip;
+import org.pushingpixels.flamingo.api.common.icon.ImageWrapperResizableIcon;
+import org.pushingpixels.flamingo.api.common.icon.ResizableIcon;
 import org.pushingpixels.flamingo.api.ribbon.JRibbonBand;
 import org.pushingpixels.flamingo.api.ribbon.JRibbonComponent;
+import org.pushingpixels.flamingo.api.ribbon.RibbonElementPriority;
 
 /**
- * Right-hand band on the tools tab: how many files differ from the last sync,
- * and one button that pushes then pulls.
+ * Tools-tab band: compare the library with the server, and offer sync, commit, and pull.
+ * When the server commit is newer, it is merged down automatically. Local edits are kept.
  */
 public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory {
+	private static final int JOB_AUTO = 0;
+	private static final int JOB_SYNC = 1;
+	private static final int JOB_COMMIT = 2;
+	private static final int JOB_PULL = 3;
+
 	private final AtomicBoolean scanning = new AtomicBoolean(false);
+	private final AtomicBoolean autoQueued = new AtomicBoolean(false);
 	private volatile TwigmarkSyncSnapshot.Delta delta = new TwigmarkSyncSnapshot.Delta(false, 0);
-	private JLabel statusLabel;
-	private JButton syncButton;
+	private volatile boolean serverKnown;
+	private volatile String serverCommitId = "";
+	private volatile int serverVersionCount = -1;
+	private JLabel versionCell;
+	private volatile String compareError;
+	private JRibbonBand syncBand;
+	private final UncommittedFilesPopup filesPopup = new UncommittedFilesPopup();
+	private JCommandButton syncButton;
+	private JCommandButton compareButton;
+	private JCommandButton commitButton;
+	private JCommandButton pullButton;
+	private JLabel[][] statValues;
+	private int statsGeneration;
+	private String statsKey = "";
 
 	public ARibbonContributor getContributor(final Properties attributes) {
 		return new ARibbonContributor() {
@@ -57,28 +87,29 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			}
 
 			private void contributeSyncBand(final ARibbonContributor parent) {
-				final JRibbonBand band = new JRibbonBand(
-				        TextUtils.removeTranslateComment(TextUtils.getText("ribbon.sync.band")), null);
-				final JPanel panel = new JPanel();
-				panel.setOpaque(false);
-				panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-				panel.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 8));
-				statusLabel = new JLabel(TextUtils.getText("ribbon.sync.unknown"));
-				statusLabel.setFont(statusLabel.getFont().deriveFont(Font.PLAIN, 12f));
-				statusLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
-				syncButton = new JButton(TextUtils.getText("ribbon.sync.action"));
-				syncButton.setAlignmentX(Component.LEFT_ALIGNMENT);
-				syncButton.setFocusable(false);
-				syncButton.addActionListener(new java.awt.event.ActionListener() {
-					public void actionPerformed(final java.awt.event.ActionEvent e) {
-						startSync();
-					}
-				});
-				panel.add(statusLabel);
-				panel.add(Box.createVerticalStrut(6));
-				panel.add(syncButton);
-				band.addRibbonComponent(new JRibbonComponent(panel));
-				parent.addChild(band, new ChildProperties(parseOrderSettings("last")));
+				syncBand = new JRibbonBand(
+				        TextUtils.removeTranslateComment(TextUtils.getText("ribbon.sync.comparing")), null);
+				syncButton = actionButton("ribbon.sync.action", "ribbon.sync.action.tooltip",
+				        "/images/docear/tools/sync-both.png", JOB_SYNC);
+				compareButton = actionButton("ribbon.sync.compare", "ribbon.sync.compare.tooltip",
+				        "/images/docear/tools/map-compare.png", -1);
+				commitButton = actionButton("ribbon.sync.commit", "ribbon.sync.commit.tooltip",
+				        "/images/docear/tools/sync-commit.png", JOB_COMMIT);
+				pullButton = actionButton("ribbon.sync.pull", "ribbon.sync.pull.tooltip",
+				        "/images/docear/tools/sync-pull.png", JOB_PULL);
+				syncBand.addCommandButton(syncButton, RibbonElementPriority.MEDIUM);
+				syncBand.addCommandButton(compareButton, RibbonElementPriority.MEDIUM);
+				syncBand.addCommandButton(commitButton, RibbonElementPriority.MEDIUM);
+				syncBand.addCommandButton(pullButton, RibbonElementPriority.MEDIUM);
+				final JPanel stats = buildStatsPanel();
+				final JRibbonComponent statsComponent = new JRibbonComponent(stats);
+				statsComponent.setOpaque(false);
+				statsComponent.setHorizontalAlignment(HorizontalAlignment.FILL);
+				syncBand.startGroup();
+				syncBand.addRibbonComponent(statsComponent, 3);
+				applyStats(new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0 }, null);
+				filesPopup.install(syncBand);
+				parent.addChild(syncBand, new ChildProperties(parseOrderSettings("last")));
 				TwigmarkSyncActivity.addListener(new TwigmarkSyncActivity.Listener() {
 					public void changed() {
 						SwingUtilities.invokeLater(new Runnable() {
@@ -98,24 +129,64 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 				scheduleScan();
 			}
 
+			private JCommandButton actionButton(final String textKey, final String tipKey, final String iconPath,
+			        final int mode) {
+				final String title = TextUtils.getText(textKey);
+				final ResizableIcon icon = loadIcon(iconPath);
+				final JCommandButton button = icon == null ? new JCommandButton(title) : new JCommandButton(title, icon);
+				button.setActionRichTooltip(new RichTooltip(title, TextUtils.getText(tipKey)));
+				button.addActionListener(new java.awt.event.ActionListener() {
+					public void actionPerformed(final java.awt.event.ActionEvent e) {
+						if (mode < 0) {
+							startCompare();
+						}
+						else {
+							startJob(mode);
+						}
+					}
+				});
+				return button;
+			}
+
 			public void addChild(final Object child, final ChildProperties properties) {
 			}
 		};
 	}
 
-	private void startSync() {
+	private static ResizableIcon loadIcon(final String path) {
+		try {
+			final URL location = ResourceController.getResourceController().getResource(path);
+			if (location != null) {
+				return ImageWrapperResizableIcon.getIcon(location, new Dimension(16, 16));
+			}
+		}
+		catch (Throwable error) {
+			LogUtils.warn("Twigmark sync icon missing: " + path);
+		}
+		return null;
+	}
+
+	private void startJob(final int mode) {
 		if (!TwigmarkAuthClient.isSignedIn()) {
-			JOptionPane.showMessageDialog(syncButton, TextUtils.getText("ribbon.sync.need_login"),
-			        TextUtils.getText("ribbon.sync.band"), JOptionPane.INFORMATION_MESSAGE);
+			if (mode == JOB_AUTO) {
+				autoQueued.set(false);
+			}
+			else {
+				JOptionPane.showMessageDialog(syncButton, TextUtils.getText("ribbon.sync.need_login"),
+				        TextUtils.getText("ribbon.sync.band"), JOptionPane.INFORMATION_MESSAGE);
+			}
 			return;
 		}
 		if (TwigmarkSyncActivity.isRunning()) {
+			if (mode == JOB_AUTO) {
+				autoQueued.set(false);
+			}
 			return;
 		}
 		final File root = MindMapDataRootResolver.getWorkingDirectory();
 		TwigmarkSyncActivity.installStatusBar();
 		TwigmarkSyncActivity.begin(TextUtils.getText("ProductSettingsAction.account.sync_progress_pull"));
-		syncButton.setEnabled(false);
+		setButtonsEnabled(false);
 		new Thread(new Runnable() {
 			public void run() {
 				try {
@@ -131,53 +202,181 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 							}
 						}
 					};
-					final TwigmarkAuthClient.SyncResult pushed = client.pushCommit(root, "desktop sync", progress);
-					final TwigmarkAuthClient.SyncResult pulled = client.pullCommit(root, progress);
-					TwigmarkSyncSnapshot.remember(root);
+					final TwigmarkAuthClient.SyncResult merged = client.mergePull(root, progress);
 					delta = TwigmarkSyncSnapshot.compare(root);
-					TwigmarkSyncActivity.finish(TextUtils.format("ribbon.sync.done",
-					        Integer.valueOf(pushed.blobsUploaded), Integer.valueOf(pulled.blobsDownloaded)));
+					serverCommitId = merged.commitId == null ? TwigmarkSyncSnapshot.lastCommitId() : merged.commitId;
+					serverKnown = true;
+					readServerVersion(client);
+					compareError = null;
+					if (mode == JOB_PULL || mode == JOB_AUTO) {
+						TwigmarkSyncActivity.finish(TextUtils.format("ribbon.sync.merged",
+						        Integer.valueOf(merged.blobsDownloaded), Integer.valueOf(merged.keptLocal)));
+						return;
+					}
+					final boolean gitChanges = GitLibraryPublisher.hasLocalChanges(root);
+					if (delta.changed <= 0 && !gitChanges) {
+						if (mode == JOB_COMMIT) {
+							TwigmarkSyncActivity.finish(TextUtils.getText("ribbon.sync.nothing"));
+						}
+						else {
+							TwigmarkSyncActivity.finish(TextUtils.format("ribbon.sync.merged",
+							        Integer.valueOf(merged.blobsDownloaded), Integer.valueOf(merged.keptLocal)));
+						}
+						return;
+					}
+					final boolean useGitDraft = gitChanges && GitTabPanel.hasCommitDraft();
+					TwigmarkSyncActivity.progress(useGitDraft ? "正在写网站说明，Git 使用已填写的标题和详情…"
+					        : "正在分别写网站和 Git 的说明…");
+					final java.util.List gitLines = gitChanges && !useGitDraft ? GitLibraryPublisher.changeLines(root)
+					        : java.util.Collections.emptyList();
+					final String[] notes = SyncCommitNote.writeSeparate(root, delta.changes, gitLines);
+					final String gitMessage = useGitDraft ? GitTabPanel.draftCommitMessage() : notes[1];
+					TwigmarkAuthClient.SyncResult pushed = null;
+					if (delta.changed > 0) {
+						pushed = client.pushCommit(root, notes[0], progress);
+						TwigmarkSyncSnapshot.remember(root, pushed.commitId);
+						delta = TwigmarkSyncSnapshot.compare(root);
+						serverCommitId = pushed.commitId == null ? "" : pushed.commitId;
+						readServerVersion(client);
+					}
+					TwigmarkSyncActivity.progress("正在提交 Git…");
+					final String gitStatus = GitLibraryPublisher.commitAndPush(root, gitMessage);
+					if (useGitDraft && gitStatus != null && gitStatus.indexOf("已提交") >= 0) {
+						GitTabPanel.clearCommitDraft();
+					}
+					final StringBuilder done = new StringBuilder();
+					if (pushed != null) {
+						done.append(TextUtils.format("ribbon.sync.done", Integer.valueOf(pushed.blobsUploaded),
+						        Integer.valueOf(merged.blobsDownloaded)));
+					}
+					else {
+						done.append(TextUtils.format("ribbon.sync.merged", Integer.valueOf(merged.blobsDownloaded),
+						        Integer.valueOf(merged.keptLocal)));
+					}
+					final String syncTitle = SyncCommitNote.titleOf(notes[0]);
+					final String gitTitle = SyncCommitNote.titleOf(gitMessage);
+					if (pushed != null && syncTitle.length() > 0) {
+						done.append("。网站：").append(syncTitle);
+					}
+					if (gitTitle.length() > 0 && gitChanges) {
+						done.append("。Git：").append(gitTitle);
+					}
+					if (gitStatus.length() > 0) {
+						done.append("。").append(gitStatus);
+					}
+					TwigmarkSyncActivity.finish(done.toString());
 				}
 				catch (Exception ex) {
 					final String message = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+					compareError = message;
 					TwigmarkSyncActivity.finish(TextUtils.format("ribbon.sync.failed", message));
-					SwingUtilities.invokeLater(new Runnable() {
-						public void run() {
-							JOptionPane.showMessageDialog(syncButton,
-							        TextUtils.format("ribbon.sync.failed", message),
-							        TextUtils.getText("ribbon.sync.band"), JOptionPane.WARNING_MESSAGE);
-						}
-					});
+					if (mode != JOB_AUTO) {
+						SwingUtilities.invokeLater(new Runnable() {
+							public void run() {
+								JOptionPane.showMessageDialog(syncButton,
+								        TextUtils.format("ribbon.sync.failed", message),
+								        TextUtils.getText("ribbon.sync.band"), JOptionPane.WARNING_MESSAGE);
+							}
+						});
+					}
+					else {
+						LogUtils.warn("Twigmark auto merge failed: " + message);
+					}
 				}
 				finally {
+					if (mode == JOB_AUTO) {
+						autoQueued.set(false);
+					}
 					SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
-							if (syncButton != null) {
-								syncButton.setEnabled(true);
-							}
+							setButtonsEnabled(true);
 							refreshLabel();
 						}
 					});
 				}
 			}
-		}, "twigmark-ribbon-sync").start();
+		}, mode == JOB_AUTO ? "twigmark-auto-merge" : "twigmark-ribbon-sync").start();
+	}
+
+	private void startCompare() {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			JOptionPane.showMessageDialog(compareButton, TextUtils.getText("ribbon.sync.need_login"),
+			        TextUtils.getText("ribbon.sync.band"), JOptionPane.INFORMATION_MESSAGE);
+			return;
+		}
+		if (TwigmarkSyncActivity.isRunning()) {
+			return;
+		}
+		final File root = MindMapDataRootResolver.getWorkingDirectory();
+		showStatus(TextUtils.getText("ribbon.sync.compare.running"));
+		setButtonsEnabled(false);
+		new Thread(new Runnable() {
+			public void run() {
+				try {
+					delta = TwigmarkSyncSnapshot.compare(root);
+					compareError = null;
+				}
+				catch (Exception ex) {
+					compareError = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+				}
+				SwingUtilities.invokeLater(new Runnable() {
+					public void run() {
+						setButtonsEnabled(true);
+						refreshLabel();
+						if (compareError != null) {
+							return;
+						}
+						if (delta.changes.isEmpty()) {
+							showStatus(TextUtils.getText("ribbon.sync.compare.same"));
+							return;
+						}
+						filesPopup.present();
+						scheduleNodeStats();
+					}
+				});
+			}
+		}, "twigmark-workspace-compare").start();
 	}
 
 	private void scheduleScan() {
 		if (TwigmarkSyncActivity.isRunning() || !scanning.compareAndSet(false, true)) {
 			return;
 		}
+		showStatus(TextUtils.getText("ribbon.sync.comparing"));
 		final File root = MindMapDataRootResolver.getWorkingDirectory();
 		new Thread(new Runnable() {
 			public void run() {
+				boolean auto = false;
 				try {
 					delta = TwigmarkSyncSnapshot.compare(root);
+					compareError = null;
+					serverKnown = false;
+					serverCommitId = "";
+					if (TwigmarkAuthClient.isSignedIn()) {
+						try {
+							final TwigmarkAuthClient client = new TwigmarkAuthClient();
+							final TwigmarkAuthClient.HeadState head = client.fetchHead();
+							serverCommitId = head.id;
+							rememberVersion(client, head.commitCount);
+							serverKnown = true;
+							final String localCommit = TwigmarkSyncSnapshot.lastCommitId();
+							auto = serverCommitId.length() > 0 && !serverCommitId.equals(localCommit)
+							        && !TwigmarkSyncActivity.isRunning();
+						}
+						catch (Exception ex) {
+							compareError = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+						}
+					}
 				}
 				finally {
 					scanning.set(false);
+					final boolean startAuto = auto;
 					SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
 							refreshLabel();
+							if (startAuto && autoQueued.compareAndSet(false, true)) {
+								startJob(JOB_AUTO);
+							}
 						}
 					});
 				}
@@ -186,27 +385,333 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 	}
 
 	private void refreshLabel() {
-		if (statusLabel == null) {
+		if (syncBand == null) {
 			return;
 		}
+		filesPopup.setDelta(delta);
+		syncBand.setToolTipText(delta.changes.isEmpty() ? delta.hoverHtml() : null);
+		showServerVersion();
+		scheduleStats();
 		if (TwigmarkSyncActivity.isRunning()) {
-			statusLabel.setText(TwigmarkSyncActivity.currentText());
-			if (syncButton != null) {
-				syncButton.setEnabled(false);
-			}
+			final String runningText = TwigmarkSyncActivity.currentText();
+			showStatus(runningText.length() == 0 ? TextUtils.getText("ribbon.sync.band") : runningText);
+			setButtonsEnabled(false);
 			return;
 		}
-		if (syncButton != null) {
-			syncButton.setEnabled(true);
+		setButtonsEnabled(true);
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			showStatus(TextUtils.getText("ribbon.sync.need_login"));
+			return;
 		}
-		if (!delta.hasBaseline) {
-			statusLabel.setText(TextUtils.getText("ribbon.sync.unknown"));
+		if (!serverKnown && compareError != null) {
+			showStatus(TextUtils.format("ribbon.sync.compare_failed", compareError));
+			return;
 		}
-		else if (delta.changed <= 0) {
-			statusLabel.setText(TextUtils.getText("ribbon.sync.clean"));
+		final boolean serverAhead = serverKnown && serverCommitId.length() > 0
+		        && !serverCommitId.equals(TwigmarkSyncSnapshot.lastCommitId());
+		if (!serverKnown && !delta.hasBaseline) {
+			showStatus(TextUtils.getText("ribbon.sync.unknown"));
+			return;
+		}
+		if (serverAhead && delta.changed > 0) {
+			showStatus(TextUtils.format("ribbon.sync.server_and_local", Integer.valueOf(delta.changed)));
+		}
+		else if (serverAhead) {
+			showStatus(TextUtils.getText("ribbon.sync.server_ahead"));
+		}
+		else if (delta.changed > 0) {
+			showStatus(TextUtils.format("ribbon.sync.local_only", Integer.valueOf(delta.changed)));
+		}
+		else if (serverKnown) {
+			showStatus(TextUtils.getText("ribbon.sync.in_sync"));
+		}
+		else if (!delta.hasBaseline) {
+			showStatus(TextUtils.getText("ribbon.sync.unknown"));
 		}
 		else {
-			statusLabel.setText(TextUtils.format("ribbon.sync.changed", Integer.valueOf(delta.changed)));
+			showStatus(TextUtils.getText("ribbon.sync.clean"));
+		}
+	}
+
+	private JPanel buildStatsPanel() {
+		final Color grid = new Color(0xCB, 0xD5, 0xE1);
+		final JPanel stats = new JPanel(new GridLayout(5, 4, 1, 1)) {
+			private static final long serialVersionUID = 1L;
+
+			protected void paintComponent(final Graphics g) {
+				g.setColor(grid);
+				g.fillRect(0, 0, getWidth(), getHeight());
+			}
+		};
+		stats.setOpaque(false);
+		stats.setBorder(BorderFactory.createLineBorder(grid));
+		versionCell = statCell("…", true, false);
+		versionCell.setHorizontalAlignment(JLabel.CENTER);
+		versionCell.setFont(versionCell.getFont().deriveFont(10f));
+		versionCell.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+		versionCell.setToolTipText("正在读取服务器上的提交次数");
+		versionCell.addMouseListener(new java.awt.event.MouseAdapter() {
+			public void mouseClicked(final java.awt.event.MouseEvent e) {
+				SyncHistoryDialog.open(versionCell, serverVersionCount);
+			}
+		});
+		stats.add(versionCell);
+		stats.add(statCell("新增", true, true));
+		stats.add(statCell("删除", true, true));
+		stats.add(statCell("修改", true, true));
+		final String[] names = { "文件", "配置", "导图", "节点" };
+		statValues = new JLabel[4][3];
+		for (int row = 0; row < 4; row++) {
+			stats.add(statCell(names[row], false, false));
+			for (int col = 0; col < 3; col++) {
+				statValues[row][col] = statCell("0", false, true);
+				stats.add(statValues[row][col]);
+			}
+		}
+		stats.setPreferredSize(new Dimension(220, 220));
+		stats.setMinimumSize(new Dimension(220, 90));
+		return stats;
+	}
+
+	private void readServerVersion(final TwigmarkAuthClient client) {
+		try {
+			rememberVersion(client, client.fetchHead().commitCount);
+		}
+		catch (Exception ignored) {
+		}
+	}
+
+	private void rememberVersion(final TwigmarkAuthClient client, final int commitCount) {
+		if (commitCount >= 0) {
+			serverVersionCount = commitCount;
+			return;
+		}
+		try {
+			serverVersionCount = client.fetchHistory(100).size();
+		}
+		catch (Exception ignored) {
+		}
+	}
+
+	private void showServerVersion() {
+		if (versionCell == null) {
+			return;
+		}
+		if (serverVersionCount < 0) {
+			versionCell.setText("…");
+			versionCell.setToolTipText("正在读取服务器上的提交次数");
+			return;
+		}
+		versionCell.setText("v" + serverVersionCount);
+		versionCell.setToolTipText("服务器提交次数，点这里看历史");
+	}
+
+	private static JLabel statCell(final String text, final boolean header, final boolean alignRight) {
+		final JLabel label = new JLabel(text);
+		label.setFont(label.getFont().deriveFont(header ? 11f : 12f));
+		label.setForeground(header ? new Color(0x64, 0x74, 0x8B) : new Color(0x1E, 0x29, 0x3B));
+		label.setHorizontalAlignment(alignRight ? JLabel.RIGHT : JLabel.LEFT);
+		label.setOpaque(true);
+		label.setBackground(header ? new Color(0xF4, 0xF7, 0xFB) : Color.WHITE);
+		label.setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 6));
+		return label;
+	}
+
+	private void applyStats(final int[] files, final int[] nodes) {
+		if (statValues == null) {
+			return;
+		}
+		for (int col = 0; col < 3; col++) {
+			statValues[0][col].setText(String.valueOf(countAt(files, col)));
+			statValues[1][col].setText(String.valueOf(countAt(files, col + 6)));
+			statValues[2][col].setText(String.valueOf(countAt(files, col + 3)));
+		}
+		if (nodes == null) {
+			setNodeCells("…", "…", "…");
+		}
+		else if (nodes[0] == -3) {
+			setNodeCells("–", "–", "–");
+		}
+		else if (nodes[0] < 0) {
+			setNodeCells("–", "–", "–");
+		}
+		else {
+			setNodeCells(String.valueOf(nodes[0]), String.valueOf(nodes[1]), String.valueOf(nodes[2]));
+		}
+	}
+
+	private static int countAt(final int[] files, final int index) {
+		return files != null && index >= 0 && index < files.length ? files[index] : 0;
+	}
+
+	private void setNodeCells(final String added, final String deleted, final String modified) {
+		statValues[3][0].setText(added);
+		statValues[3][1].setText(deleted);
+		statValues[3][2].setText(modified);
+	}
+
+	private void scheduleStats() {
+		if (statValues == null) {
+			return;
+		}
+		final String key = delta.changed + ":" + delta.lines.size() + ":"
+		        + (delta.changes.isEmpty() ? "" : String.valueOf(delta.changes.get(0))) + ":"
+		        + (delta.changes.isEmpty() ? "" : String.valueOf(delta.changes.get(delta.changes.size() - 1)));
+		if (key.equals(statsKey)) {
+			return;
+		}
+		statsKey = key;
+		statsGeneration++;
+		final TwigmarkSyncSnapshot.Delta snapshot = delta;
+		final int[] files = fileCounts(snapshot);
+		if (snapshot.changes.isEmpty()) {
+			applyStats(files, new int[] { 0, 0, 0 });
+			filesPopup.setNodeCounts(new HashMap());
+			return;
+		}
+		applyStats(files, new int[] { -3, 0, 0 });
+		filesPopup.setNodeCounts(null);
+	}
+
+	private void scheduleNodeStats() {
+		if (statValues == null || delta.changes.isEmpty()) {
+			return;
+		}
+		final int generation = ++statsGeneration;
+		final TwigmarkSyncSnapshot.Delta snapshot = delta;
+		final int[] files = fileCounts(snapshot);
+		applyStats(files, null);
+		final File root = MindMapDataRootResolver.getWorkingDirectory();
+		new Thread(new Runnable() {
+			public void run() {
+				final NodeStats stats = nodeCounts(root, snapshot);
+				SwingUtilities.invokeLater(new Runnable() {
+					public void run() {
+						if (generation == statsGeneration) {
+							applyStats(files, stats.total);
+							filesPopup.setNodeCounts(stats.byPath);
+						}
+					}
+				});
+			}
+		}, "twigmark-diff-stats").start();
+	}
+
+	private static int[] fileCounts(final TwigmarkSyncSnapshot.Delta snapshot) {
+		int added = 0;
+		int deleted = 0;
+		int modified = 0;
+		int mapsAdded = 0;
+		int mapsDeleted = 0;
+		int mapsModified = 0;
+		int configAdded = 0;
+		int configDeleted = 0;
+		int configModified = 0;
+		for (int i = 0; i < snapshot.changes.size(); i++) {
+			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) snapshot.changes.get(i);
+			final boolean config = UncommittedFilesPopup.isConfigPath(change.path);
+			final boolean mindMap = !config && change.path.toLowerCase().endsWith(".mm");
+			if ("新增".equals(change.kind)) {
+				if (config) {
+					configAdded++;
+				}
+				else {
+					added++;
+				}
+				if (mindMap) {
+					mapsAdded++;
+				}
+			}
+			else if ("删除".equals(change.kind)) {
+				if (config) {
+					configDeleted++;
+				}
+				else {
+					deleted++;
+				}
+				if (mindMap) {
+					mapsDeleted++;
+				}
+			}
+			else if (config) {
+				configModified++;
+			}
+			else {
+				modified++;
+				if (mindMap) {
+					mapsModified++;
+				}
+			}
+		}
+		return new int[] { added, deleted, modified, mapsAdded, mapsDeleted, mapsModified,
+		        configAdded, configDeleted, configModified };
+	}
+
+	private static NodeStats nodeCounts(final File root, final TwigmarkSyncSnapshot.Delta snapshot) {
+		final Map byPath = new HashMap();
+		int added = 0;
+		int deleted = 0;
+		int modified = 0;
+		int seen = 0;
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			return new NodeStats(new int[] { -2, 0, 0 }, byPath);
+		}
+		try {
+			final TwigmarkAuthClient client = new TwigmarkAuthClient();
+			for (int i = 0; i < snapshot.changes.size() && seen < 40; i++) {
+				final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) snapshot.changes.get(i);
+				if (!change.path.toLowerCase().endsWith(".mm")) {
+					continue;
+				}
+				seen++;
+				final File local = root == null ? null : new File(root, change.path.replace('/', File.separatorChar));
+				final File server = "新增".equals(change.kind) ? null : client.materializeCommitted(change.path);
+				final File right = local != null && local.isFile() ? local : null;
+				final int[] count = MindMapCompareDialog.countNodeChanges(server, right);
+				if (count[0] < 0) {
+					continue;
+				}
+				byPath.put(change.path, count);
+				added += count[0];
+				deleted += count[1];
+				modified += count[2];
+			}
+		}
+		catch (Exception ex) {
+			LogUtils.warn("Could not count node changes: " + ex.getMessage());
+			return new NodeStats(new int[] { -1, -1, -1 }, byPath);
+		}
+		return new NodeStats(new int[] { added, deleted, modified }, byPath);
+	}
+
+	private static final class NodeStats {
+		final int[] total;
+		final Map byPath;
+
+		NodeStats(final int[] total, final Map byPath) {
+			this.total = total;
+			this.byPath = byPath;
+		}
+	}
+
+	private void showStatus(final String text) {
+		if (syncBand != null && text != null) {
+			syncBand.setTitle(text);
+		}
+	}
+
+	private void setButtonsEnabled(final boolean enabled) {
+		if (syncButton != null) {
+			syncButton.setEnabled(enabled);
+		}
+		if (compareButton != null) {
+			compareButton.setEnabled(enabled);
+		}
+		if (commitButton != null) {
+			commitButton.setEnabled(enabled);
+		}
+		if (pullButton != null) {
+			pullButton.setEnabled(enabled);
 		}
 	}
 

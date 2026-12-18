@@ -193,6 +193,11 @@ public class PinnedNodesTabPanel extends JPanel {
 		});
 		add(splitPane, BorderLayout.CENTER);
 		index.addChangeListener(refreshListener);
+		org.freeplane.plugin.workspace.features.nodepins.TagColorStore.getInstance().addChangeListener(new Runnable() {
+			public void run() {
+				refreshView();
+			}
+		});
 		modeController.getMapController().addNodeChangeListener(nodeChangeListener);
 		modeController.getMapController().addMapChangeListener(mapChangeListener);
 		index.rescan();

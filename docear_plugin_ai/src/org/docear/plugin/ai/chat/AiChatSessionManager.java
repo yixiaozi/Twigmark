@@ -35,8 +35,10 @@ public class AiChatSessionManager {
 
     public AiChatSession getOrCreateSession(MapModel map) {
         String mapKey = resolveMapKey(map);
-        if (cache.containsKey(mapKey)) {
-            return cache.get(mapKey);
+        AiChatSession cached = cache.get(mapKey);
+        // An empty session cached before the webchat database was ready must not hide older history.
+        if (cached != null && !cached.getMessages().isEmpty()) {
+            return cached;
         }
 
         AiChatSession dbSession = loadFromDatabase(mapKey);
@@ -48,7 +50,7 @@ public class AiChatSessionManager {
         }
 
         AiChatSession fileSession = store.load(mapKey);
-        if (!fileSession.getMessages().isEmpty()) {
+        if (fileSession != null && !fileSession.getMessages().isEmpty()) {
             cache.put(mapKey, fileSession);
             migrateFileSessionToDatabase(map, fileSession);
             syncToMapExtension(map, fileSession);
@@ -64,9 +66,14 @@ public class AiChatSessionManager {
             return extension.getSession();
         }
 
+        if (cached != null) {
+            return cached;
+        }
+        if (fileSession == null) {
+            fileSession = new AiChatSession(mapKey);
+        }
         cache.put(mapKey, fileSession);
         dbPersistedCount.put(mapKey, Integer.valueOf(0));
-        syncToMapExtension(map, fileSession);
         return fileSession;
     }
 

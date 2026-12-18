@@ -56,6 +56,7 @@ import javax.swing.plaf.basic.BasicScrollBarUI;
 final class QuickCommandDialog extends JDialog {
 	private static final long serialVersionUID = 1L;
 	private static QuickCommandDialog current;
+	private static long closedAt;
 
 	private static final Color PANEL = DocearUiTheme.CANVAS;
 	private static final Color TEXT = DocearUiTheme.TEXT;
@@ -92,6 +93,7 @@ final class QuickCommandDialog extends JDialog {
 		setSize(new Dimension(720, 480));
 		setMinimumSize(new Dimension(560, 320));
 		getRootPane().setBorder(BorderFactory.createLineBorder(DocearUiTheme.HAIRLINE, 1));
+		org.docear.plugin.core.ui.FloatingPanelDismiss.install(this, QuickCommandAction.KEY);
 		addWindowListener(new WindowAdapter() {
 			@Override
 			public void windowOpened(final WindowEvent e) {
@@ -101,6 +103,7 @@ final class QuickCommandDialog extends JDialog {
 
 			@Override
 			public void windowClosed(final WindowEvent e) {
+				closedAt = System.currentTimeMillis();
 				searchGeneration.incrementAndGet();
 				if (searchDebounce != null) {
 					searchDebounce.stop();
@@ -450,8 +453,11 @@ final class QuickCommandDialog extends JDialog {
 
 	static void openDialog() {
 		if (current != null && current.isDisplayable()) {
-			if (current.isVisible() && current.isFocused()) {
+			if (current.isVisible()) {
 				current.dispose();
+				return;
+			}
+			if (System.currentTimeMillis() - closedAt < 400L) {
 				return;
 			}
 			current.setVisible(true);
@@ -460,6 +466,9 @@ final class QuickCommandDialog extends JDialog {
 			current.input.setText("");
 			current.refreshSuggestions();
 			current.focusInput();
+			return;
+		}
+		if (System.currentTimeMillis() - closedAt < 400L) {
 			return;
 		}
 		current = new QuickCommandDialog();

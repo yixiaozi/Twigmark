@@ -10,6 +10,7 @@ import org.docear.plugin.ai.actions.OpenAiPromptTemplateAction;
 import org.docear.plugin.ai.backend.AiBackend;
 import org.docear.plugin.ai.backend.AiChatStreamListener;
 import org.docear.plugin.ai.backend.CopilotCliBackend;
+import org.docear.plugin.ai.backend.CursorCliBackend;
 import org.docear.plugin.ai.backend.OpenAiCompatibleBackend;
 import org.docear.plugin.ai.chat.AiChatHistoryExtensionIO;
 import org.docear.plugin.ai.chat.AiChatMessage;
@@ -103,6 +104,9 @@ public class DocearAiController {
         }
         if ("copilot_cli".equalsIgnoreCase(backendType)) {
             return new CopilotCliBackend();
+        }
+        if ("cursor_cli".equalsIgnoreCase(backendType)) {
+            return new CursorCliBackend();
         }
         if (config.isOpenRouterAvailable()) {
             return new OpenAiCompatibleBackend();
@@ -206,6 +210,9 @@ public class DocearAiController {
                 progress.onStep(6, 6, "\u8c03\u7528 OpenRouter"
                         + (model.length() > 0 ? (" · " + model) : "")
                         + "\uff08\u53ef\u80fd\u9700\u7b49\u51e0\u5341\u79d2\uff09...");
+            }
+            else if (backend instanceof CursorCliBackend) {
+                progress.onStep(6, 6, "\u8c03\u7528 Cursor CLI\uff08\u53ef\u80fd\u9700\u7b49\u51e0\u5341\u79d2\uff09...");
             }
             else {
                 progress.onStep(6, 6, aiConfig.isMcpEnabled()
@@ -321,9 +328,9 @@ public class DocearAiController {
                 backend.isAvailable(),
                 redactionCount,
                 statusHint,
-                usageCounter.getThisMonthCount(),
-                usageCounter.getMonthlyQuota(),
-                usageCounter.getTodayCount());
+                0,
+                0,
+                0);
     }
 
     public void clearChatSession(MapModel map) {

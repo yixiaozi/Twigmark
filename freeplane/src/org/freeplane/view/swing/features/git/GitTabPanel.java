@@ -57,6 +57,8 @@ public class GitTabPanel extends JPanel {
 	private final JButton pullButton = DocearUiTheme.softButton(TextUtils.getText("git.pull"));
 	private final JButton pushButton = DocearUiTheme.softButton(TextUtils.getText("git.push"));
 	private final JButton commitButton = DocearUiTheme.primaryButton(TextUtils.getText("git.commit"));
+	private final JButton aiSummaryButton = DocearUiTheme.softButton(TextUtils.getText("git.ai_summary"));
+	private static GitTabPanel instance;
 	private final JCheckBox selectAllCheckBox = new JCheckBox(TextUtils.getText("git.select_all"), true);
 	private final JTextField summaryField = new JTextField();
 	private final JTextArea descriptionArea = new JTextArea(6, 20);
@@ -75,7 +77,9 @@ public class GitTabPanel extends JPanel {
 	private volatile boolean changesRefreshRunning;
 	private volatile boolean remoteActionRunning;
 	private volatile boolean autoSyncRunning;
+	private volatile boolean aiSummaryRunning;
 	private int secondsUntilAutoRefresh;
+	private JTabbedPane tabs;
 
 	private static final int CHANGES_REFRESH_INTERVAL_MS = 60000;
 
@@ -85,6 +89,7 @@ public class GitTabPanel extends JPanel {
 
 	public GitTabPanel() {
 		super(new BorderLayout(8, 8));
+		instance = this;
 		DocearUiTheme.styleCanvas(this);
 		setBorder(DocearUiTheme.pageBorder());
 		buildUi();
@@ -114,28 +119,104 @@ public class GitTabPanel extends JPanel {
 		statusPanel.add(statusLabel);
 		statusPanel.add(statusErrorLabel);
 		toolbar.add(statusPanel, BorderLayout.CENTER);
-
-		final JPanel actionPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-		actionPanel.setOpaque(false);
-		actionPanel.add(pullButton);
-		actionPanel.add(pushButton);
-		actionPanel.add(refreshButton);
-		toolbar.add(actionPanel, BorderLayout.EAST);
 		add(toolbar, BorderLayout.NORTH);
 
-		final JTabbedPane tabs = new JTabbedPane();
+		tabs = new JTabbedPane();
 		DocearUiTheme.styleTabbedPane(tabs);
 		tabs.addTab(TextUtils.getText("git.tab.changes"), buildChangesTab());
 		tabs.addTab(TextUtils.getText("git.tab.history"), historyPanel);
 		tabs.addChangeListener(new ChangeListener() {
 			@Override
 			public void stateChanged(final ChangeEvent e) {
-				if (tabs.getSelectedIndex() == 1) {
+				final boolean changesTab = tabs.getSelectedIndex() == 0;
+				aiSummaryButton.setVisible(changesTab);
+				commitButton.setVisible(changesTab);
+				if (!changesTab) {
 					historyPanel.refresh(repoDir);
 				}
 			}
 		});
 		add(tabs, BorderLayout.CENTER);
+
+		final JPanel bottom = new JPanel(new BorderLayout());
+		bottom.setOpaque(false);
+		bottom.setBorder(BorderFactory.createEmptyBorder(2, 0, 0, 0));
+		final JPanel remoteActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+		remoteActions.setOpaque(false);
+		remoteActions.add(pullButton);
+		remoteActions.add(pushButton);
+		remoteActions.add(refreshButton);
+		final JPanel commitActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+		commitActions.setOpaque(false);
+		aiSummaryButton.setToolTipText(TextUtils.getText("git.ai_summary.tip"));
+		commitActions.add(aiSummaryButton);
+		commitActions.add(commitButton);
+		bottom.add(remoteActions, BorderLayout.WEST);
+		bottom.add(commitActions, BorderLayout.EAST);
+		add(bottom, BorderLayout.SOUTH);
+	}
+
+	/** Title and detail currently typed in the Git panel. Empty strings mean the boxes are blank. */
+	public static String[] peekCommitDraft() {
+		final GitTabPanel panel = instance;
+		if (panel == null) {
+			return new String[] { "", "" };
+		}
+		if (SwingUtilities.isEventDispatchThread()) {
+			return panel.readDraft();
+		}
+		final String[][] holder = new String[1][];
+		try {
+			SwingUtilities.invokeAndWait(new Runnable() {
+				public void run() {
+					holder[0] = panel.readDraft();
+				}
+			});
+		}
+		catch (Exception ex) {
+			return new String[] { "", "" };
+		}
+		return holder[0] == null ? new String[] { "", "" } : holder[0];
+	}
+
+	public static boolean hasCommitDraft() {
+		final String[] draft = peekCommitDraft();
+		return draft[0].length() > 0 || draft[1].length() > 0;
+	}
+
+	public static String draftCommitMessage() {
+		final String[] draft = peekCommitDraft();
+		if (draft[0].length() == 0 && draft[1].length() == 0) {
+			return "";
+		}
+		if (draft[0].length() == 0) {
+			final int line = draft[1].indexOf('\n');
+			final String title = (line < 0 ? draft[1] : draft[1].substring(0, line)).trim();
+			return GitCommitAiNote.compose(title, draft[1]);
+		}
+		return GitCommitAiNote.compose(draft[0], draft[1]);
+	}
+
+	public static void clearCommitDraft() {
+		final GitTabPanel panel = instance;
+		if (panel == null) {
+			return;
+		}
+		if (SwingUtilities.isEventDispatchThread()) {
+			panel.showSummaryHint();
+			panel.showDescriptionHint();
+			return;
+		}
+		SwingUtilities.invokeLater(new Runnable() {
+			public void run() {
+				panel.showSummaryHint();
+				panel.showDescriptionHint();
+			}
+		});
+	}
+
+	private String[] readDraft() {
+		return new String[] { readSummaryText(), readDescriptionText() };
 	}
 
 	private void startSyncTimer() {
@@ -497,20 +578,22 @@ public class GitTabPanel extends JPanel {
 
 		final JScrollPane descScroll = new JScrollPane(descriptionArea);
 		DocearUiTheme.styleScrollPane(descScroll);
-		descScroll.setBorder(DocearUiTheme.hairlineBorder());
+		descScroll.setBorder(BorderFactory.createEmptyBorder());
 		descScroll.setPreferredSize(new Dimension(100, 128));
 		descScroll.setMinimumSize(new Dimension(80, 96));
+		final JPanel descBox = new JPanel(new BorderLayout());
+		descBox.setOpaque(true);
+		descBox.setBackground(DocearUiTheme.SURFACE);
+		descBox.setBorder(BorderFactory.createCompoundBorder(
+				DocearUiTheme.hairlineBorder(),
+				BorderFactory.createEmptyBorder(2, 2, 2, 2)));
+		descBox.add(descScroll, BorderLayout.CENTER);
 
 		final JPanel fields = new JPanel(new BorderLayout(0, 6));
 		fields.setOpaque(false);
 		fields.add(summaryField, BorderLayout.NORTH);
-		fields.add(descScroll, BorderLayout.CENTER);
+		fields.add(descBox, BorderLayout.CENTER);
 		commitPanel.add(fields, BorderLayout.CENTER);
-
-		final JPanel commitButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
-		commitButtons.setOpaque(false);
-		commitButtons.add(commitButton);
-		commitPanel.add(commitButtons, BorderLayout.SOUTH);
 
 		panel.add(tablePanel, BorderLayout.CENTER);
 		panel.add(commitPanel, BorderLayout.SOUTH);
@@ -604,6 +687,12 @@ public class GitTabPanel extends JPanel {
 			@Override
 			public void actionPerformed(final ActionEvent e) {
 				commitChanges();
+			}
+		});
+		aiSummaryButton.addActionListener(new ActionListener() {
+			@Override
+			public void actionPerformed(final ActionEvent e) {
+				summarizeWithAi();
 			}
 		});
 		selectAllCheckBox.addActionListener(new ActionListener() {
@@ -848,7 +937,64 @@ public class GitTabPanel extends JPanel {
 				selectedCount++;
 			}
 		}
-		commitButton.setEnabled(repoDir != null && selectedCount > 0);
+		final boolean ready = repoDir != null && selectedCount > 0 && !aiSummaryRunning;
+		commitButton.setEnabled(ready);
+		aiSummaryButton.setEnabled(ready);
+	}
+
+	private void summarizeWithAi() {
+		if (aiSummaryRunning || repoDir == null) {
+			return;
+		}
+		final List selected = new ArrayList();
+		for (int i = 0; i < changes.size(); i++) {
+			if (changes.get(i).isSelected()) {
+				selected.add(changes.get(i));
+			}
+		}
+		if (selected.isEmpty()) {
+			statusLabel.setText(TextUtils.getText("git.status.need_file"));
+			return;
+		}
+		aiSummaryRunning = true;
+		aiSummaryButton.setEnabled(false);
+		commitButton.setEnabled(false);
+		statusLabel.setText(TextUtils.getText("git.status.ai_summarizing"));
+		final File repository = repoDir;
+		new Thread(new Runnable() {
+			@Override
+			public void run() {
+				final String[] note = GitCommitAiNote.generate(repository, selected);
+				SwingUtilities.invokeLater(new Runnable() {
+					@Override
+					public void run() {
+						aiSummaryRunning = false;
+						if (note[0].length() == 0 && note[1].length() == 0) {
+							setStatusSummary(TextUtils.getText("git.status.ai_summary_failed"), null);
+							updateCommitButtonState();
+							return;
+						}
+						applyDraft(note[0], note[1]);
+						setStatusMessage(TextUtils.getText("git.status.ai_summary_ok"));
+						updateCommitButtonState();
+					}
+				});
+			}
+		}, "GitAiSummary").start();
+	}
+
+	private void applyDraft(final String title, final String detail) {
+		summaryShowingHint = false;
+		summaryField.setForeground(DocearUiTheme.TEXT);
+		summaryField.setText(title == null ? "" : title);
+		if (detail == null || detail.trim().length() == 0) {
+			showDescriptionHint();
+			return;
+		}
+		descriptionShowingHint = false;
+		descriptionArea.setForeground(DocearUiTheme.TEXT);
+		descriptionArea.setText(detail);
+		descriptionArea.setCaretPosition(0);
 	}
 
 	private void refreshLocalChanges(final boolean silent) {
@@ -860,6 +1006,7 @@ public class GitTabPanel extends JPanel {
 			resetRefreshCountdown();
 			statusLabel.setText(TextUtils.getText("git.status.scanning"));
 			commitButton.setEnabled(false);
+			aiSummaryButton.setEnabled(false);
 		}
 
 		final Map<String, Boolean> previousSelection = captureSelectionState();

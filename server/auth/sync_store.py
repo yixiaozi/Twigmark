@@ -166,6 +166,14 @@ def missing_blobs(
     return missing
 
 
+def count_commits(conn: sqlite3.Connection, user_id: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM sync_commits WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    return int(row["n"] if row is not None else 0)
+
+
 def get_head(conn: sqlite3.Connection, user_id: str) -> Optional[dict[str, Any]]:
     row = conn.execute(
         "SELECT commit_id FROM sync_heads WHERE user_id = ?", (user_id,)

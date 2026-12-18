@@ -1,5 +1,8 @@
 package org.docear.plugin.ai.ui;
 
+import org.docear.plugin.ai.DocearAiConfig;
+import org.docear.plugin.ai.usage.AiProviderUsage;
+
 /**
  * AI 聊天状态栏上下文摘要。
  */
@@ -108,17 +111,10 @@ public class AiChatContextInfo {
         if (redactionCount > 0) {
             sb.append("  |  \u8131\u654f: ").append(redactionCount);
         }
-        sb.append("  |  \u7528\u91cf: \u672c\u6708 ").append(monthlyUsageCount);
-        if (monthlyQuota > 0) {
-            sb.append("/").append(monthlyQuota);
-        }
-        sb.append(" \u4eca\u65e5 ").append(todayUsageCount);
-        if (isQuotaExceeded()) {
-            sb.append(" \u26a0\u914d\u989d\u5df2\u7528\u5b8c");
-        } else if (isQuotaNear()) {
-            sb.append(" \u26a0\u63a5\u8fd1\u914d\u989d");
-        }
-        sb.append("  |  ").append(backendReady ? "Copilot \u5c31\u7eea" : "Copilot \u672a\u5c31\u7eea");
+        final String backend = new DocearAiConfig().getBackendType();
+        sb.append("  |  \u7528\u91cf: ").append(AiProviderUsage.statusPhrase(backend));
+        final String backendName = AiProviderUsage.backendLabel(backend);
+        sb.append("  |  ").append(backendReady ? backendName + " \u5c31\u7eea" : backendName + " \u672a\u5c31\u7eea");
         if (statusHint.length() > 0) {
             sb.append("  |  ").append(statusHint);
         }
@@ -140,17 +136,11 @@ public class AiChatContextInfo {
         if (redactionCount > 0) {
             sb.append("\u8131\u654f\u5904\u6570: ").append(redactionCount).append('\n');
         }
-        sb.append("AI \u540e\u7aef: ").append(backendReady ? "Copilot CLI \u5c31\u7eea" : "Copilot CLI \u672a\u68c0\u6d4b").append('\n');
-        sb.append("\u672c\u6708\u8c03\u7528\u6b21\u6570: ").append(monthlyUsageCount);
-        if (monthlyQuota > 0) {
-            sb.append(" / ").append(monthlyQuota);
-        }
-        sb.append("  \u4eca\u65e5: ").append(todayUsageCount).append('\n');
-        if (isQuotaExceeded()) {
-            sb.append("\u26a0\u914d\u989d\u5df2\u7528\u5b8c\uff01\u8bf7\u8003\u8651\u66f4\u6362\u8d26\u53f7\u6216\u5347\u7ea7\u8ba2\u9605\u3002\n");
-        } else if (isQuotaNear()) {
-            sb.append("\u26a0\u63a5\u8fd1\u914d\u989d\u4e0a\u9650\uff0c\u8bf7\u6ce8\u610f\u63a7\u5236\u8c03\u7528\u3002\n");
-        }
+        final String backend = new DocearAiConfig().getBackendType();
+        final String backendName = AiProviderUsage.backendLabel(backend);
+        sb.append("AI \u540e\u7aef: ").append(backendReady ? backendName + " \u5c31\u7eea" : backendName + " \u672a\u68c0\u6d4b").append('\n');
+        sb.append("\u7528\u91cf: ").append(AiProviderUsage.statusPhrase(backend)).append('\n');
+        sb.append("\u8fd9\u91cc\u6309\u6a21\u578b\u81ea\u5df1\u8fd4\u56de\u7684 token \u7d2f\u8ba1\u3002Copilot \u6bcf\u6b21\u56de\u7b54\u4f1a\u5e26\u8d26\u5355\uff1bCursor CLI \u76ee\u524d\u4e0d\u8fd4\u56de token\u3002\n");
         if (statusHint.length() > 0) {
             sb.append('\n').append(statusHint);
         }

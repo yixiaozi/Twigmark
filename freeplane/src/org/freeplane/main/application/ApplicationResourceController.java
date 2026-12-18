@@ -283,6 +283,9 @@ public class ApplicationResourceController extends ResourceController {
 		Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
 			public void run() {
 				try {
+					if (lastOpened != null) {
+						lastOpened.freezeSession();
+					}
 					saveProperties(true);
 				}
 				catch (final Exception e) {
@@ -348,6 +351,7 @@ public class ApplicationResourceController extends ResourceController {
 		}
 		OutputStream out = null;
 		try {
+			org.freeplane.core.util.FileWriteUnlock.prepare(autoPropertiesFile);
 			out = new FileOutputStream(autoPropertiesFile);
 			final OutputStreamWriter outputStreamWriter = new OutputStreamWriter(out, "8859_1");
 			outputStreamWriter.write("#Freeplane ");

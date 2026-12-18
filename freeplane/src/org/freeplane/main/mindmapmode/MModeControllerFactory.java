@@ -358,6 +358,7 @@ public class MModeControllerFactory {
 			public void componentResized(ResizeEvent event) {
 				if(event.getComponent().equals(tabs)) {
 					ResourceController.getResourceController().setProperty(TABBEDPANE_VIEW_WIDTH, String.valueOf(((JComponent) event.getComponent()).getPreferredSize().width));
+					ResourceController.getResourceController().saveApplicationFlagsOnly();
 				}
 			}
 		});
@@ -461,7 +462,13 @@ public class MModeControllerFactory {
 		if (ResourceController.getResourceController().getBooleanProperty(TABBEDPANE_VIEW_COLLAPSED)) {
 			return;
 		}
-		TabbedPaneWidthUtils.applyPreferredWidth(tabs, TABBEDPANE_VIEW_WIDTH, TabbedPaneWidthUtils.computeMinimumWidth(tabs));
+		int width = ResourceController.getResourceController().getIntProperty(TABBEDPANE_VIEW_WIDTH, 360);
+		if (width <= 10) {
+			width = 360;
+		}
+		final int height = tabs.getPreferredSize().height > 0 ? tabs.getPreferredSize().height : 32;
+		tabs.setPreferredSize(new java.awt.Dimension(width, height));
+		tabs.revalidate();
 	}
 
 	public static void installFormatTabTitleUpdater(final JTabbedPane tabs) {

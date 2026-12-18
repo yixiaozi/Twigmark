@@ -101,6 +101,9 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JTextField financeMapField = new JTextField(36);
 	private final JTextField inboxDirField = new JTextField(36);
 	private final JTextField inboxFileField = new JTextField(16);
+	private final JTextField windowTaglineField = new JTextField(28);
+	private static final String PROP_WINDOW_TAGLINE = "twigmark.window.tagline";
+	private static final String DEFAULT_WINDOW_TAGLINE = "\u601d\u7ef4\u5bfc\u56fe";
 	private final JTextField accountApiBaseField = new JTextField(28);
 	private final JTextField accountUserField = new JTextField(20);
 	private final JPasswordField accountPasswordField = new JPasswordField(20);
@@ -325,6 +328,12 @@ public final class ProductSettingsDialog extends JDialog {
 		panel.setLayout(new BorderLayout(0, 8));
 		panel.add(DocearUiTheme.mutedLabel(TextUtils.getText("ProductSettingsAction.preferences.hint")),
 		        BorderLayout.NORTH);
+		final JPanel tagline = new JPanel(new BorderLayout(8, 0));
+		tagline.setOpaque(false);
+		tagline.add(DocearUiTheme.mutedLabel("\u7a97\u53e3\u6807\u9898"), BorderLayout.WEST);
+		windowTaglineField.setToolTipText("\u663e\u793a\u5728 Twigmark \u540e\u9762\u3002\u7559\u7a7a\u5219\u53ea\u663e\u793a Twigmark\u3002");
+		tagline.add(windowTaglineField, BorderLayout.CENTER);
+		panel.add(tagline, BorderLayout.CENTER);
 		final JButton open = DocearUiTheme.softButton(TextUtils.getText("ProductSettingsAction.preferences.open"));
 		open.addActionListener(new ActionListener() {
 			public void actionPerformed(final ActionEvent e) {
@@ -526,7 +535,7 @@ public final class ProductSettingsDialog extends JDialog {
 					        ? pushed + TextUtils.format("ProductSettingsAction.account.log_skipped",
 					                Integer.valueOf(result.skipped))
 					        : pushed;
-					TwigmarkSyncSnapshot.remember(root);
+					TwigmarkSyncSnapshot.remember(root, result.commitId);
 					javax.swing.SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
 							rememberAccountLog(line);
@@ -587,7 +596,7 @@ public final class ProductSettingsDialog extends JDialog {
 					        });
 					final String line = TextUtils.format("ProductSettingsAction.account.log_pull_ok",
 					        Integer.valueOf(result.entryCount), Integer.valueOf(result.blobsDownloaded));
-					TwigmarkSyncSnapshot.remember(root);
+					TwigmarkSyncSnapshot.remember(root, result.commitId);
 					javax.swing.SwingUtilities.invokeLater(new Runnable() {
 						public void run() {
 							rememberAccountLog(line);
@@ -1390,6 +1399,8 @@ public final class ProductSettingsDialog extends JDialog {
 		eagleAutoImport.setSelected(EagleConfig.isAutoImportEnabled());
 		refreshEagleIndexLabel();
 		final ResourceController rc = ResourceController.getResourceController();
+		final String tagline = rc.getProperty(PROP_WINDOW_TAGLINE, null);
+		windowTaglineField.setText(tagline == null ? DEFAULT_WINDOW_TAGLINE : tagline);
 		mcpEnabled.setSelected(isTrue(rc.getProperty("mcp.enabled", "true")));
 		mcpHostField.setText(rc.getProperty("mcp.host", "127.0.0.1"));
 		try {
@@ -1504,6 +1515,8 @@ public final class ProductSettingsDialog extends JDialog {
 		GitConfig.setRepositoryPath(gitRepoField.getText());
 
 		final ResourceController rc = ResourceController.getResourceController();
+		final String tagline = windowTaglineField.getText() == null ? "" : windowTaglineField.getText().trim();
+		rc.setProperty(PROP_WINDOW_TAGLINE, tagline);
 		rc.setProperty(FinanceLedgerService.PROP_MAP_PATH,
 		        financeMapField.getText() == null ? "" : financeMapField.getText().trim());
 		rc.setProperty(PROP_INBOX_DIRECTORY, inboxDirField.getText() == null ? "" : inboxDirField.getText().trim());
@@ -1533,6 +1546,7 @@ public final class ProductSettingsDialog extends JDialog {
 			JOptionPane.showMessageDialog(this, TextUtils.getText("ProductSettingsAction.restart_hint"), getTitle(),
 			        JOptionPane.INFORMATION_MESSAGE);
 		}
+		ResourceController.getResourceController().saveProperties();
 		return true;
 	}
 

@@ -279,6 +279,30 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 		return closingAllMaps;
 	}
 
+	private static void freezeOpenMapsSession() {
+		try {
+			final ResourceController rc = ResourceController.getResourceController();
+			if (rc instanceof org.freeplane.main.application.ApplicationResourceController) {
+				((org.freeplane.main.application.ApplicationResourceController) rc).getLastOpenedList().freezeSession();
+			}
+		}
+		catch (final Exception e) {
+			LogUtils.warn("Could not freeze the open-map session: " + e.getMessage());
+		}
+	}
+
+	private static void unfreezeOpenMapsSession() {
+		try {
+			final ResourceController rc = ResourceController.getResourceController();
+			if (rc instanceof org.freeplane.main.application.ApplicationResourceController) {
+				((org.freeplane.main.application.ApplicationResourceController) rc).getLastOpenedList().unfreezeSession();
+			}
+		}
+		catch (final Exception e) {
+			LogUtils.warn("Could not unfreeze the open-map session: " + e.getMessage());
+		}
+	}
+
 	public static void setQuitProgressListener(final QuitProgressListener listener) {
 		quitProgressListener = listener;
 	}
@@ -922,6 +946,7 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 	public boolean closeAllMaps() {
 		closingAllMaps = true;
 		FinanceLedgerService.setClosingAllMaps(true);
+		freezeOpenMapsSession();
 		try {
 			reportQuitStatus(quitMsg("quit.progress.checkUnsaved", "正在保存未保存的导图…"));
 			final java.util.LinkedHashSet unsaved = new java.util.LinkedHashSet();
@@ -958,6 +983,7 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 						Integer.valueOf(closed), Integer.valueOf(Math.max(total, closed)),
 						title == null ? "" : title));
 				if (!close(true, false)) {
+					unfreezeOpenMapsSession();
 					return false;
 				}
 			}
@@ -1059,6 +1085,9 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 		if (propertyName.equals(ViewController.RESOURCE_ANTIALIAS)) {
 			changeAntialias(newValue);
 		}
+		else if ("twigmark.window.tagline".equals(propertyName)) {
+			setTitle();
+		}
 	}
 	private Timer mapListUpdateTimer;
 
@@ -1068,23 +1097,32 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 			controller.getViewController().setTitle("");
 			return;
 		}
-		final Object[] messageArguments = { TextUtils.getText(("mode_" + modeController.getModeName())) };
-		final MessageFormat formatter = new MessageFormat(TextUtils.getText("mode_title"));
-		String title = formatter.format(messageArguments);
-		String rawTitle = "";
-		final MapModel model = getModel();
-		if (model != null) {
-			rawTitle = getMapViewComponent().getName();
-			title = rawTitle + (model.isSaved() ? "" : "*") + " - " + title
-			        + (model.isReadOnly() ? " (" + TextUtils.getText("read_only") + ")" : "");
-			final File file = model.getFile();
-			if (file != null) {
-				title += " " + file.getAbsolutePath();
-			}
+		String tagline = ResourceController.getResourceController().getProperty("twigmark.window.tagline", null);
+		if (tagline == null) {
+			tagline = "\u601d\u7ef4\u5bfc\u56fe";
 		}
+		tagline = tagline.trim();
+		final String title = tagline.length() == 0 ? "Twigmark" : "Twigmark  " + tagline;
 		controller.getViewController().setTitle(title);
+		final MapModel openMap = getModel();
+		if (openMap == null || openMap.getRootNode() == null) {
+			controller.getViewController().addStatusInfo("mapNodeCount", "");
+		}
+		else {
+			controller.getViewController().addStatusInfo("mapNodeCount",
+			        countNodes(openMap.getRootNode()) + " \u4e2a\u8282\u70b9");
+		}
 		// Rebuilding the mindmaps menu must not block Insert / first-dirty.
 		scheduleUpdateMapList(modeController);
+	}
+
+	private static int countNodes(final NodeModel node) {
+		int count = 1;
+		final List<NodeModel> children = node.getChildren();
+		for (int i = 0; i < children.size(); i++) {
+			count += countNodes(children.get(i));
+		}
+		return count;
 	}
 
 	private void scheduleUpdateMapList(final ModeController modeController) {

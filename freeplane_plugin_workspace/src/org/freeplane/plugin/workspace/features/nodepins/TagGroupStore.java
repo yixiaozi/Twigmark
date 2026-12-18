@@ -30,24 +30,39 @@ public final class TagGroupStore {
 	public static final String UNGROUPED_ID = "ungrouped";
 	public static final String PINS_FILE = "tag-groups.properties";
 	public static final String FAVORITES_FILE = "favorite-tag-groups.properties";
+	public static final String MAP_TABS_FILE = "map-tab-groups.properties";
 
 	private static final String CHARSET = "UTF-8";
 	private static final String KEY_GROUPS = "groups";
 	private static final String PREFIX_NAME = "name.";
 	private static final String PREFIX_PARENT = "parent.";
 	private static final String PREFIX_TAG = "tag.";
+	private static final String PREFIX_PINNED = "pinned.";
+	/** Map-tab pin. Independent of group assignment and of pinned groups. */
+	private static final String PREFIX_MAP_PIN = "map.pinned.";
+	private static final String KEY_SHOW_PINNED_MAPS = "pinned.maps.show";
+	private static final String KEY_ACTIVE = "active.group";
+	private static final String KEY_ACTIVE_DIRECT = "active.direct";
 
 	private static final Map INSTANCES = Collections.synchronizedMap(new LinkedHashMap());
 
 	private final String fileName;
+	private final List changeListeners = Collections.synchronizedList(new ArrayList());
 	/** Depth-first ordered group ids; always starts with {@link #UNGROUPED_ID}. */
 	private final List groupIds = Collections.synchronizedList(new ArrayList());
 	private final Map groupNames = Collections.synchronizedMap(new LinkedHashMap());
 	/** Custom group id → parent group id (missing/null means root). Ungrouped has no parent. */
 	private final Map groupParents = Collections.synchronizedMap(new LinkedHashMap());
 	private final Map tagToGroup = Collections.synchronizedMap(new LinkedHashMap());
+	private final Set pinnedIds = Collections.synchronizedSet(new HashSet());
+	private final Set pinnedMapKeys = Collections.synchronizedSet(new HashSet());
 	private boolean loaded;
 	private long nextId;
+	private String rememberedGroup = "";
+	private boolean rememberedDirect;
+	private String rememberedMemory = "";
+	/** Map tabs: when true, pinned maps stay visible outside the current category. */
+	private boolean showPinnedMaps = true;
 
 	private TagGroupStore(final String fileName) {
 		this.fileName = fileName != null && fileName.length() > 0 ? fileName : PINS_FILE;
@@ -61,6 +76,32 @@ public final class TagGroupStore {
 	/** Favorites sidebar store ({@link #FAVORITES_FILE}). */
 	public static TagGroupStore getFavoritesInstance() {
 		return getInstance(FAVORITES_FILE);
+	}
+
+	public void addChangeListener(final Runnable listener) {
+		if (listener != null) {
+			changeListeners.add(listener);
+		}
+	}
+
+	/** Re-read the file after a sync download and notify open group bars. */
+	public void reloadFromDisk() {
+		synchronized (this) {
+			load();
+			loaded = true;
+		}
+		fireChanged();
+	}
+
+	private void fireChanged() {
+		final Object[] listeners = changeListeners.toArray();
+		for (int i = 0; i < listeners.length; i++) {
+			try {
+				((Runnable) listeners[i]).run();
+			}
+			catch (final Exception ignore) {
+			}
+		}
 	}
 
 	public static synchronized TagGroupStore getInstance(final String fileName) {
@@ -95,6 +136,7 @@ public final class TagGroupStore {
 				}
 			}
 		}
+		sortPinnedFirst(roots);
 		return roots;
 	}
 
@@ -118,7 +160,68 @@ public final class TagGroupStore {
 				}
 			}
 		}
+		sortPinnedFirst(children);
 		return children;
+	}
+
+	public boolean isPinned(final String groupId) {
+		ensureLoaded();
+		return groupId != null && pinnedIds.contains(groupId);
+	}
+
+	/** A tag is in the pinned scope when its group, or a parent group, is pinned. */
+	public boolean isInPinnedScope(final String tag) {
+		String groupId = getTagGroupId(tag);
+		final Set seen = new HashSet();
+		while (groupId != null && seen.add(groupId)) {
+			if (isPinned(groupId)) {
+				return true;
+			}
+			groupId = getParentId(groupId);
+		}
+		return false;
+	}
+
+	public boolean setPinned(final String groupId, final boolean pinned) {
+		if (!canRename(groupId)) {
+			return false;
+		}
+		ensureLoaded();
+		if (!containsGroup(groupId)) {
+			return false;
+		}
+		if (pinned) {
+			pinnedIds.add(groupId);
+		}
+		else {
+			pinnedIds.remove(groupId);
+		}
+		save();
+		fireChanged();
+		return true;
+	}
+
+	/** Pinned groups stay in front of the others, like pinned browser tabs. Ungrouped keeps its place. */
+	private void sortPinnedFirst(final List ids) {
+		final List pinned = new ArrayList();
+		final List rest = new ArrayList();
+		final List ungrouped = new ArrayList();
+		for (int i = 0; i < ids.size(); i++) {
+			final String id = (String) ids.get(i);
+			if (UNGROUPED_ID.equals(id)) {
+				ungrouped.add(id);
+			}
+			else if (pinnedIds.contains(id)) {
+				pinned.add(id);
+			}
+			else {
+				rest.add(id);
+			}
+		}
+		ids.clear();
+		ids.addAll(ungrouped);
+		ids.addAll(pinned);
+		ids.addAll(rest);
 	}
 
 	public String getParentId(final String groupId) {
@@ -247,6 +350,109 @@ public final class TagGroupStore {
 				return UNGROUPED_ID;
 			}
 			return groupId;
+		}
+	}
+
+	public List getAssignedTagKeys() {
+		ensureLoaded();
+		synchronized (tagToGroup) {
+			return new ArrayList(tagToGroup.keySet());
+		}
+	}
+
+	/** Move an assignment to a new key. Does not notify listeners. */
+	public void replaceTagKey(final String from, final String to) {
+		if (from == null || to == null || from.length() == 0 || to.length() == 0 || from.equals(to)) {
+			return;
+		}
+		ensureLoaded();
+		synchronized (tagToGroup) {
+			final String groupId = (String) tagToGroup.remove(from);
+			if (groupId == null) {
+				return;
+			}
+			if (!tagToGroup.containsKey(to)) {
+				tagToGroup.put(to, groupId);
+			}
+			save();
+		}
+	}
+
+	public String getRememberedGroup() {
+		ensureLoaded();
+		return rememberedGroup == null ? "" : rememberedGroup;
+	}
+
+	public boolean isRememberedDirect() {
+		ensureLoaded();
+		return rememberedDirect;
+	}
+
+	public String getRememberedMemory() {
+		ensureLoaded();
+		return rememberedMemory == null ? "" : rememberedMemory;
+	}
+
+	/** Remember the selected group in this same file so it can sync. Does not notify listeners. */
+	public void setRememberedSelection(final String groupId, final boolean direct, final String memory) {
+		ensureLoaded();
+		final String nextGroup = groupId == null ? "" : groupId;
+		final String nextMemory = memory == null ? "" : memory;
+		if (nextGroup.equals(rememberedGroup) && direct == rememberedDirect && nextMemory.equals(rememberedMemory)) {
+			return;
+		}
+		rememberedGroup = nextGroup;
+		rememberedDirect = direct;
+		rememberedMemory = nextMemory;
+		save();
+	}
+
+	public boolean isShowPinnedMaps() {
+		ensureLoaded();
+		return showPinnedMaps;
+	}
+
+	public void setShowPinnedMaps(final boolean show) {
+		ensureLoaded();
+		if (showPinnedMaps == show) {
+			return;
+		}
+		showPinnedMaps = show;
+		save();
+	}
+
+	public boolean isMapPinned(final String mapKey) {
+		ensureLoaded();
+		return mapKey != null && pinnedMapKeys.contains(mapKey);
+	}
+
+	/** Pin or unpin a map tab. Does not change the map's group. */
+	public void setMapPinned(final String mapKey, final boolean pinned) {
+		if (mapKey == null || mapKey.length() == 0) {
+			return;
+		}
+		ensureLoaded();
+		final boolean changed;
+		if (pinned) {
+			changed = pinnedMapKeys.add(mapKey);
+		}
+		else {
+			changed = pinnedMapKeys.remove(mapKey);
+		}
+		if (changed) {
+			save();
+			fireChanged();
+		}
+	}
+
+	public void replaceMapPinKey(final String from, final String to) {
+		if (from == null || to == null || from.equals(to) || from.length() == 0 || to.length() == 0) {
+			return;
+		}
+		ensureLoaded();
+		if (pinnedMapKeys.remove(from)) {
+			pinnedMapKeys.add(to);
+			save();
 		}
 	}
 
@@ -384,6 +590,7 @@ public final class TagGroupStore {
 				groupIds.remove(id);
 				groupNames.remove(id);
 				groupParents.remove(id);
+				pinnedIds.remove(id);
 			}
 			rebuildTraversalOrder();
 			save();
@@ -536,6 +743,12 @@ public final class TagGroupStore {
 		groupNames.clear();
 		groupParents.clear();
 		tagToGroup.clear();
+		pinnedIds.clear();
+		pinnedMapKeys.clear();
+		rememberedGroup = "";
+		rememberedDirect = false;
+		rememberedMemory = "";
+		showPinnedMaps = true;
 		groupIds.add(UNGROUPED_ID);
 		nextId = System.currentTimeMillis();
 	}
@@ -576,6 +789,25 @@ public final class TagGroupStore {
 					groupParents.put(id, parent);
 				}
 			}
+			for (int i = 0; i < loadedIds.size(); i++) {
+				final String id = (String) loadedIds.get(i);
+				if ("true".equalsIgnoreCase(props.getProperty(PREFIX_PINNED + id))) {
+					pinnedIds.add(id);
+				}
+			}
+			rememberedGroup = props.getProperty(KEY_ACTIVE, "");
+			if (rememberedGroup == null) {
+				rememberedGroup = "";
+			}
+			rememberedDirect = "true".equalsIgnoreCase(props.getProperty(KEY_ACTIVE_DIRECT, "false"));
+			rememberedMemory = props.getProperty("active.memory", "");
+			if (rememberedMemory == null) {
+				rememberedMemory = "";
+			}
+			if (MAP_TABS_FILE.equals(fileName)) {
+				final String showPinned = props.getProperty(KEY_SHOW_PINNED_MAPS);
+				showPinnedMaps = showPinned == null || !"false".equalsIgnoreCase(showPinned);
+			}
 			breakParentCycles(loadedIds);
 			groupIds.clear();
 			groupIds.addAll(loadedIds);
@@ -590,6 +822,16 @@ public final class TagGroupStore {
 				if (tag.length() > 0 && groupId != null && groupIds.contains(groupId)
 						&& !UNGROUPED_ID.equals(groupId)) {
 					tagToGroup.put(tag, groupId);
+				}
+			}
+			for (final Iterator pinIt = props.keySet().iterator(); pinIt.hasNext();) {
+				final String key = (String) pinIt.next();
+				if (!key.startsWith(PREFIX_MAP_PIN)) {
+					continue;
+				}
+				final String mapKey = key.substring(PREFIX_MAP_PIN.length());
+				if (mapKey.length() > 0 && "true".equalsIgnoreCase(props.getProperty(key))) {
+					pinnedMapKeys.add(mapKey);
 				}
 			}
 		}
@@ -662,17 +904,36 @@ public final class TagGroupStore {
 				if (parent != null && parent.length() > 0 && groupIds.contains(parent)) {
 					props.setProperty(PREFIX_PARENT + id, parent);
 				}
+				if (pinnedIds.contains(id)) {
+					props.setProperty(PREFIX_PINNED + id, "true");
+				}
 			}
 		}
 		props.setProperty(KEY_GROUPS, groups.toString());
+		if (rememberedGroup != null && rememberedGroup.length() > 0) {
+			props.setProperty(KEY_ACTIVE, rememberedGroup);
+			props.setProperty(KEY_ACTIVE_DIRECT, rememberedDirect ? "true" : "false");
+		}
+		if (rememberedMemory != null && rememberedMemory.length() > 0) {
+			props.setProperty("active.memory", rememberedMemory);
+		}
+		if (MAP_TABS_FILE.equals(fileName)) {
+			props.setProperty(KEY_SHOW_PINNED_MAPS, showPinnedMaps ? "true" : "false");
+		}
 		synchronized (tagToGroup) {
 			for (final Iterator it = tagToGroup.entrySet().iterator(); it.hasNext();) {
 				final Map.Entry entry = (Map.Entry) it.next();
 				props.setProperty(PREFIX_TAG + entry.getKey(), (String) entry.getValue());
 			}
 		}
+		synchronized (pinnedMapKeys) {
+			for (final Iterator pinIt = pinnedMapKeys.iterator(); pinIt.hasNext();) {
+				props.setProperty(PREFIX_MAP_PIN + pinIt.next(), "true");
+			}
+		}
 		OutputStreamWriter writer = null;
 		try {
+			org.freeplane.core.util.FileWriteUnlock.prepare(file);
 			writer = new OutputStreamWriter(new FileOutputStream(file), CHARSET);
 			props.store(writer, "Docear tag filter groups (nested via parent.<id>)");
 		}

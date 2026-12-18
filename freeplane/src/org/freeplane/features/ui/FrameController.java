@@ -143,6 +143,8 @@ abstract public class FrameController implements ViewController {
 
 	// // 	final private Controller controller;
 	final private JLabel status;
+	final private JLabel nodeCountLabel;
+	final private JPanel statusLeft;
 	final private Map<String, Component> statusInfos;
 	final private JPanel statusPanel;
 	final private JComponent toolbarPanel[];
@@ -179,13 +181,31 @@ abstract public class FrameController implements ViewController {
 			FrameController.localLinkIcon = safeIcon(resourceController, "/images/" + resourceController.getProperty("link_local_icon"));
 		}
 		this.propertyKeyPrefix = propertyKeyPrefix;
-		statusPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 0));
+		statusPanel = new JPanel(new BorderLayout(0, 0)) {
+			private static final long serialVersionUID = 1L;
+
+			public Dimension getMaximumSize() {
+				final Dimension max = super.getMaximumSize();
+				max.width = Integer.MAX_VALUE;
+				return max;
+			}
+		};
 		statusPanel.putClientProperty(VISIBLE_PROPERTY_KEY, "status_visible");
+		statusPanel.setOpaque(false);
+		statusLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 0));
+		statusLeft.setOpaque(false);
 		status = new JLabel();
 		status.setBorder(BorderFactory.createCompoundBorder(DocearUiTheme.hairlineBorder(), BorderFactory.createEmptyBorder(2, 6, 2, 6)));
 		status.setFont(DocearUiTheme.font(12f));
 		status.setForeground(DocearUiTheme.TEXT_MUTED);
-		statusPanel.add(status);
+		statusLeft.add(status);
+		nodeCountLabel = new JLabel();
+		nodeCountLabel.setFont(DocearUiTheme.font(12f));
+		nodeCountLabel.setForeground(DocearUiTheme.TEXT);
+		nodeCountLabel.setBorder(BorderFactory.createEmptyBorder(2, 12, 2, 10));
+		nodeCountLabel.setHorizontalAlignment(JLabel.RIGHT);
+		statusPanel.add(statusLeft, BorderLayout.CENTER);
+		statusPanel.add(nodeCountLabel, BorderLayout.EAST);
 		statusInfos = new HashMap<String, Component>();
 		statusInfos.put(STANDARD_STATUS_INFO_KEY, status);
 //		this.controller = controller;
@@ -358,13 +378,18 @@ abstract public class FrameController implements ViewController {
 	}
 	
 	public void addStatusInfo(final String key, final String info, Icon icon, final String tooltip) {
+		if ("mapNodeCount".equals(key)) {
+			nodeCountLabel.setText(info == null ? "" : info);
+			nodeCountLabel.setVisible(info != null && info.length() > 0);
+			return;
+		}
 		JLabel label = (JLabel) statusInfos.get(key);
 		if (label == null) {
 			label = new JLabel(info);
 			label.setBorder(BorderFactory.createCompoundBorder(DocearUiTheme.hairlineBorder(), BorderFactory.createEmptyBorder(2, 6, 2, 6)));
 			label.setFont(DocearUiTheme.font(12f));
 			statusInfos.put(key, label);
-			statusPanel.add(label, statusPanel.getComponentCount() - 1);
+			statusLeft.add(label, Math.max(0, statusLeft.getComponentCount() - 1));
 		}
 		else {
 			label.setText(info);
@@ -379,21 +404,26 @@ abstract public class FrameController implements ViewController {
 	public void addStatusComponent(final String key, Component component) {
 		Component oldComponent = statusInfos.put(key, component);
 		if (oldComponent == null) {
-			statusPanel.add(component, statusPanel.getComponentCount() - 1);
+			statusLeft.add(component, Math.max(0, statusLeft.getComponentCount() - 1));
 		}
 		else {
 			final int index = UITools.getComponentIndex(component);
-			statusPanel.remove(index);
-			statusPanel.add(component, index);
+			statusLeft.remove(index);
+			statusLeft.add(component, index);
 		}
 	}
 
 	public void removeStatus(final String key) {
+		if ("mapNodeCount".equals(key)) {
+			nodeCountLabel.setText("");
+			nodeCountLabel.setVisible(false);
+			return;
+		}
 		final Component oldComponent = statusInfos.remove(key);
 		if (oldComponent == null) {
 			return;
 		}
-		statusPanel.remove(oldComponent);
+		statusLeft.remove(oldComponent);
 	}
 
 	/**

@@ -335,6 +335,7 @@ public class FreeplaneGUIStarter implements FreeplaneStarter {
 		final Controller controller = Controller.getCurrentController();
 		if (McpHeadlessFlags.isLeanMemory()) {
 			LogUtils.info("Lean memory: skip session restore and first-start map");
+			applicationResourceController.getLastOpenedList().finishSessionRestoreIfIdle();
 			loadMaps(controller, args);
 			return;
 		}
@@ -344,6 +345,7 @@ public class FreeplaneGUIStarter implements FreeplaneStarter {
 			applicationResourceController.getLastOpenedList().openMapsOnStart();
 		}
 		if (loadMaps(controller, args)) {
+			applicationResourceController.getLastOpenedList().finishSessionRestoreIfIdle();
 			return;
 		}
 		if (!alwaysLoadLastMaps && !dontLoadLastMaps) {
@@ -353,6 +355,7 @@ public class FreeplaneGUIStarter implements FreeplaneStarter {
 			addonsController.setAutoInstallEnabled(true);
 		}
 		// Open welcome map only on first run, or when there is no restorable session.
+		applicationResourceController.getLastOpenedList().finishSessionRestoreIfIdle();
 		if (!dontLoadLastMaps && null == controller.getMap()) {
 			final boolean hasRestorableSession = applicationResourceController.getLastOpenedList()
 			    .hasRestorableSessionMaps();

@@ -187,7 +187,8 @@ public class DocearWorkspaceSettings extends ADocearServiceFeature implements IW
 			if(!settingsFile.exists()) {
 				settingsFile.getParentFile().mkdirs();
 				settingsFile.createNewFile();
-			}		
+			}
+			org.freeplane.core.util.FileWriteUnlock.prepare(settingsFile);
 			os = new FileOutputStream(settingsFile);
 			properties.store(os, "user settings for the workspace");
 		}

@@ -13,7 +13,9 @@ import org.freeplane.core.util.Compat;
 public class DocearAiConfig {
 
     private static final String PROPERTY_AI_ENABLED = "ai.enabled";
-    private static final String PROPERTY_AI_BACKEND = "ai.backend"; // openrouter, copilot_cli, openai
+    private static final String PROPERTY_AI_BACKEND = "ai.backend"; // openrouter, copilot_cli, cursor_cli, openai
+    private static final String PROPERTY_AI_COPILOT_MODEL = "ai.copilot.model";
+    private static final String PROPERTY_AI_CURSOR_MODEL = "ai.cursor.model";
     private static final String PROPERTY_AI_MODEL = "ai.model";
     private static final String PROPERTY_AI_LLM_PROFILE_ID = "ai.llm.profileId";
     private static final String PROPERTY_AI_TEMPERATURE = "ai.temperature";
@@ -79,6 +81,19 @@ public class DocearAiConfig {
     public void setBackendType(final String backendType) {
         ResourceController.getResourceController().setProperty(PROPERTY_AI_BACKEND,
                 backendType == null ? "" : backendType.trim());
+    }
+
+    public String getCliModel(final String backendType) {
+        final String key = "cursor_cli".equalsIgnoreCase(backendType)
+                ? PROPERTY_AI_CURSOR_MODEL : PROPERTY_AI_COPILOT_MODEL;
+        final String value = ResourceController.getResourceController().getProperty(key, "");
+        return value == null ? "" : value.trim();
+    }
+
+    public void setCliModel(final String backendType, final String model) {
+        final String key = "cursor_cli".equalsIgnoreCase(backendType)
+                ? PROPERTY_AI_CURSOR_MODEL : PROPERTY_AI_COPILOT_MODEL;
+        ResourceController.getResourceController().setProperty(key, model == null ? "" : model.trim());
     }
 
     public String getModel() {

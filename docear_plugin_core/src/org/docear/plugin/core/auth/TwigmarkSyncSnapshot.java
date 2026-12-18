@@ -7,6 +7,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -19,76 +21,169 @@ import org.freeplane.core.util.MindMapDataRootResolver;
  * successful sync. Size and modification time are enough to say a file changed.
  */
 public final class TwigmarkSyncSnapshot {
+	public static final class Change {
+		public final String kind;
+		public final String path;
+
+		public Change(final String kind, final String path) {
+			this.kind = kind;
+			this.path = path;
+		}
+
+		public String label() {
+			return kind + "  " + path;
+		}
+
+		public String fileName() {
+			final int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+			return slash >= 0 ? path.substring(slash + 1) : path;
+		}
+
+		public String toString() {
+			return kind + "  " + fileName();
+		}
+	}
+
 	public static final class Delta {
 		public final boolean hasBaseline;
 		public final int changed;
+		public final List lines;
+		public final List changes;
 
 		public Delta(final boolean hasBaseline, final int changed) {
+			this(hasBaseline, changed, new ArrayList(), new ArrayList());
+		}
+
+		public Delta(final boolean hasBaseline, final int changed, final List lines) {
+			this(hasBaseline, changed, lines, new ArrayList());
+		}
+
+		public Delta(final boolean hasBaseline, final int changed, final List lines, final List changes) {
 			this.hasBaseline = hasBaseline;
 			this.changed = changed;
+			this.lines = lines == null ? new ArrayList() : lines;
+			this.changes = changes == null ? new ArrayList() : changes;
+		}
+
+		public String hoverHtml() {
+			if (!hasBaseline) {
+				return "还没有和上次同步比对过";
+			}
+			if (lines.isEmpty()) {
+				return "没有未提交的文件";
+			}
+			final StringBuilder html = new StringBuilder("<html>");
+			final int limit = Math.min(lines.size(), 24);
+			for (int i = 0; i < limit; i++) {
+				if (i > 0) {
+					html.append("<br>");
+				}
+				html.append(escapeHtml(String.valueOf(lines.get(i))));
+			}
+			if (lines.size() > limit) {
+				html.append("<br>还有 ").append(lines.size() - limit).append(" 个");
+			}
+			html.append("</html>");
+			return html.toString();
+		}
+
+		private static String escapeHtml(final String text) {
+			return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
 		}
 	}
 
 	private TwigmarkSyncSnapshot() {
 	}
 
-	public static Delta compare(final File root) {
+	public static synchronized Delta compare(final File root) {
 		final File store = storeFile();
 		if (store == null || !store.isFile() || root == null || !root.isDirectory()) {
 			return new Delta(false, 0);
 		}
 		final Map baseline = read(store);
 		final Map current = currentMap(root);
-		int changed = 0;
+		final List lines = new ArrayList();
+		final List changes = new ArrayList();
 		final Iterator currentIt = current.entrySet().iterator();
 		while (currentIt.hasNext()) {
 			final Map.Entry entry = (Map.Entry) currentIt.next();
-			if (!entry.getValue().equals(baseline.get(entry.getKey()))) {
-				changed++;
+			final Object previous = baseline.get(entry.getKey());
+			if (!entry.getValue().equals(previous)) {
+				final TwigmarkSyncSnapshot.Change change = new Change(previous == null ? "新增" : "修改",
+				        String.valueOf(entry.getKey()));
+				changes.add(change);
+				lines.add(change.label());
 			}
 		}
 		final Iterator baseIt = baseline.keySet().iterator();
 		while (baseIt.hasNext()) {
-			if (!current.containsKey(baseIt.next())) {
-				changed++;
+			final Object key = baseIt.next();
+			if (!current.containsKey(key)) {
+				final TwigmarkSyncSnapshot.Change change = new Change("删除", String.valueOf(key));
+				changes.add(change);
+				lines.add(change.label());
 			}
 		}
-		return new Delta(true, changed);
+		Collections.sort(lines);
+		Collections.sort(changes, new java.util.Comparator() {
+			public int compare(final Object a, final Object b) {
+				return ((Change) a).label().compareTo(((Change) b).label());
+			}
+		});
+		return new Delta(true, lines.size(), lines, changes);
 	}
 
 	public static void remember(final File root) {
+		remember(root, null);
+	}
+
+	public static synchronized void remember(final File root, final String commitId) {
 		final File store = storeFile();
 		if (store == null || root == null || !root.isDirectory()) {
 			return;
 		}
-		final File parent = store.getParentFile();
-		if (parent != null && !parent.exists()) {
-			parent.mkdirs();
+		final String keptCommit = commitId == null ? lastCommitId() : commitId;
+		write(currentMap(root), keptCommit);
+	}
+
+	public static synchronized String lastCommitId() {
+		final File store = storeFile();
+		if (store == null || !store.isFile()) {
+			return "";
 		}
-		final Map current = currentMap(root);
-		BufferedWriter writer = null;
-		try {
-			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
-			final Iterator it = current.entrySet().iterator();
-			while (it.hasNext()) {
-				final Map.Entry entry = (Map.Entry) it.next();
-				writer.write(String.valueOf(entry.getKey()));
-				writer.write('\t');
-				writer.write(String.valueOf(entry.getValue()));
-				writer.newLine();
+		return readCommitId(store);
+	}
+
+	/** Path to size:mtime for files recorded at the last sync. */
+	public static synchronized Map fingerprints() {
+		final File store = storeFile();
+		if (store == null || !store.isFile()) {
+			return new HashMap();
+		}
+		return read(store);
+	}
+
+	/**
+	 * Record the server commit and refresh fingerprints for files taken from that commit.
+	 * Local edits that were not in {@code updatedFiles} keep their old fingerprint.
+	 */
+	public static synchronized void applyMerge(final File root, final String commitId, final List updatedFiles) {
+		final File store = storeFile();
+		if (store == null || root == null) {
+			return;
+		}
+		final Map map = store.isFile() ? read(store) : new HashMap();
+		if (updatedFiles != null) {
+			for (int i = 0; i < updatedFiles.size(); i++) {
+				final File file = (File) updatedFiles.get(i);
+				if (file == null || !file.isFile()) {
+					continue;
+				}
+				final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
+				map.put(path, file.length() + ":" + file.lastModified());
 			}
 		}
-		catch (Exception ignored) {
-		}
-		finally {
-			if (writer != null) {
-				try {
-					writer.close();
-				}
-				catch (Exception ignored) {
-				}
-			}
-		}
+		write(map, commitId == null ? "" : commitId);
 	}
 
 	private static Map currentMap(final File root) {
@@ -109,6 +204,9 @@ public final class TwigmarkSyncSnapshot {
 			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
 			String line;
 			while ((line = reader.readLine()) != null) {
+				if (line.startsWith("#")) {
+					continue;
+				}
 				final int tab = line.lastIndexOf('\t');
 				if (tab <= 0) {
 					continue;
@@ -128,6 +226,68 @@ public final class TwigmarkSyncSnapshot {
 			}
 		}
 		return map;
+	}
+
+	private static String readCommitId(final File store) {
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line;
+			while ((line = reader.readLine()) != null) {
+				if (line.startsWith("#commit\t")) {
+					return line.substring("#commit\t".length()).trim();
+				}
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return "";
+	}
+
+	private static void write(final Map current, final String commitId) {
+		final File store = storeFile();
+		if (store == null) {
+			return;
+		}
+		final File parent = store.getParentFile();
+		if (parent != null && !parent.exists()) {
+			parent.mkdirs();
+		}
+		BufferedWriter writer = null;
+		try {
+			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
+			writer.write("#commit\t");
+			writer.write(commitId == null ? "" : commitId);
+			writer.newLine();
+			final Iterator it = current.entrySet().iterator();
+			while (it.hasNext()) {
+				final Map.Entry entry = (Map.Entry) it.next();
+				writer.write(String.valueOf(entry.getKey()));
+				writer.write('\t');
+				writer.write(String.valueOf(entry.getValue()));
+				writer.newLine();
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (writer != null) {
+				try {
+					writer.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
 	}
 
 	private static File storeFile() {

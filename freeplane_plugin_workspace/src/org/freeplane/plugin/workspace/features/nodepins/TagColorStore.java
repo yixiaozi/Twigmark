@@ -125,6 +125,15 @@ public final class TagColorStore {
 		}
 	}
 
+	/** Re-read the file after a sync download and repaint chips that listen. */
+	public void reloadFromDisk() {
+		synchronized (this) {
+			load();
+			loaded = true;
+		}
+		fireChanged();
+	}
+
 	private void fireChanged() {
 		final Object[] listeners = changeListeners.toArray();
 		for (int i = 0; i < listeners.length; i++) {

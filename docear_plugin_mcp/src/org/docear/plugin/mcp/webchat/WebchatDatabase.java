@@ -372,6 +372,35 @@ public final class WebchatDatabase {
 		}
 	}
 
+	public List<Map<String, Object>> listDesktopConversations(final String username) throws SQLException {
+		final List<Map<String, Object>> items = new ArrayList<Map<String, Object>>();
+		if (username == null || username.length() == 0) {
+			return items;
+		}
+		Connection c = null;
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			c = openConnection();
+			ps = c.prepareStatement(
+					"SELECT id, username, title, created_at, updated_at, machine_id, machine_name, source, map_key"
+							+ " FROM conversations WHERE username = ? AND source = ?"
+							+ " ORDER BY updated_at DESC LIMIT 200");
+			ps.setString(1, username);
+			ps.setString(2, SOURCE_DESKTOP);
+			rs = ps.executeQuery();
+			while (rs.next()) {
+				items.add(readConversation(rs));
+			}
+			return items;
+		}
+		finally {
+			closeQuietly(rs);
+			closeQuietly(ps);
+			closeQuietly(c);
+		}
+	}
+
 	public Map<String, Object> findConversationByMapKey(final String username, final String mapKey)
 			throws SQLException {
 		if (mapKey == null || mapKey.length() == 0) {

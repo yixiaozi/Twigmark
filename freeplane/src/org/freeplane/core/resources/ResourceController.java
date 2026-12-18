@@ -222,6 +222,14 @@ public abstract class ResourceController {
 
 	abstract public void saveProperties();
 
+	/**
+	 * Writes preferences without recomputing the open-map session.
+	 * Early UI saves must use this so a startup with no map views cannot wipe the session file.
+	 */
+	public void saveApplicationFlagsOnly() {
+		saveProperties();
+	}
+
 	abstract public void setDefaultProperty(final String key, final String value);
 
 	public void setProperty(final String property, final boolean value) {

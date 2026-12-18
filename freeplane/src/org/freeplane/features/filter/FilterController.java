@@ -194,7 +194,7 @@ public class FilterController implements IMapSelectionListener, IExtension {
 		showAncestors.setSelected(true);
 		showAncestors.addChangeListener(filterChangeListener);
 		showDescendants = new JToggleButton.ToggleButtonModel();
-		showDescendants.setSelected(false);
+		showDescendants.setSelected(true);
 		showDescendants.addChangeListener(filterChangeListener);
 		highlightNodes = new JToggleButton.ToggleButtonModel();
 		highlightNodes.setSelected(false);

@@ -26,10 +26,13 @@ import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.event.PopupMenuEvent;
+import javax.swing.event.PopupMenuListener;
 
 import org.docear.plugin.ai.DocearAiConfig;
 import org.docear.plugin.ai.DocearAiController;
 import org.docear.plugin.ai.backend.AiChatStreamListener;
+import org.docear.plugin.ai.backend.CliModelCatalog;
 import org.docear.plugin.ai.chat.AiChatMessage;
 import org.docear.plugin.ai.chat.AiChatSession;
 import org.docear.plugin.ai.chat.AiChatSessionManager;
@@ -62,6 +65,9 @@ public class AiChatSidebar extends JPanel {
     private final JComboBox backendSelect;
     private final JComboBox profileSelect;
     private boolean suppressModelEvents;
+    private int modelLoadSerial;
+    private volatile boolean cliRefreshRunning;
+    private String cliRefreshBackend;
 
     private MapModel currentMap;
     private NodeModel focusNode;
@@ -78,11 +84,12 @@ public class AiChatSidebar extends JPanel {
         keywordBar = new AiKeywordButtonBar();
         backendSelect = new JComboBox(new String[] {
                 "OpenRouter / \u517c\u5bb9",
-                "Copilot CLI"
+                "Copilot CLI",
+                "Cursor CLI"
         });
         profileSelect = new JComboBox();
-        profileSelect.setToolTipText("\u4e0e\u7f51\u9875\u804a\u5929\u5171\u7528\u7684\u5927\u6a21\u578b\u914d\u7f6e\uff08webchat \u6570\u636e\u5e93\uff09");
-        backendSelect.setToolTipText("\u4fa7\u680f\u804a\u5929\u540e\u7aef\uff1aOpenRouter \u4e0e\u7f51\u9875\u5171\u7528\u914d\u7f6e");
+        profileSelect.setToolTipText("\u6253\u5f00\u4e0b\u62c9\u6846\u65f6\u4ece\u5f53\u524d\u540e\u7aef\u91cd\u65b0\u8bfb\u53d6\u6a21\u578b");
+        backendSelect.setToolTipText("\u4fa7\u680f\u804a\u5929\u540e\u7aef\uff1aOpenRouter\u3001Copilot CLI \u6216 Cursor CLI");
 
         JPanel modelRow = new JPanel(new BorderLayout(4, 0));
         modelRow.setBorder(BorderFactory.createEmptyBorder(0, 4, 2, 4));
@@ -204,6 +211,25 @@ public class AiChatSidebar extends JPanel {
                     return;
                 }
                 applyProfileSelection();
+            }
+        });
+        profileSelect.addPopupMenuListener(new PopupMenuListener() {
+            public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
+                if (suppressModelEvents) {
+                    return;
+                }
+                if (isCliSelected()) {
+                    refreshCliModels(true);
+                }
+                else {
+                    reloadOpenRouterProfiles();
+                }
+            }
+
+            public void popupMenuWillBecomeInvisible(PopupMenuEvent e) {
+            }
+
+            public void popupMenuCanceled(PopupMenuEvent e) {
             }
         });
         keywordBar.setKeywordActionListener(new AiKeywordButtonBar.KeywordActionListener() {
@@ -457,6 +483,10 @@ public class AiChatSidebar extends JPanel {
 
     public void switchToMap(MapModel map) {
         if (isSameMap(this.currentMap, map)) {
+            if (map != null && !requestInFlight && !hasChatMessages()) {
+                restoreChatHistory(map);
+                scrollToBottom();
+            }
             refreshContextStatus();
             return;
         }
@@ -546,6 +576,10 @@ public class AiChatSidebar extends JPanel {
                 catch (Exception e) {
                     LogUtils.warn("AI context refresh failed", e);
                 }
+                if (mapRef != null && !requestInFlight && !hasChatMessages()) {
+                    restoreChatHistory(mapRef);
+                    scrollToBottom();
+                }
                 updateInputPlaceholder(mapRef);
             }
         }.execute();
@@ -577,9 +611,25 @@ public class AiChatSidebar extends JPanel {
         suppressModelEvents = true;
         try {
             final DocearAiConfig config = new DocearAiConfig();
-            final String backend = config.getBackendType();
-            backendSelect.setSelectedIndex(
-                    "copilot_cli".equalsIgnoreCase(backend) ? 1 : 0);
+            backendSelect.setSelectedIndex(backendIndex(config.getBackendType()));
+            profileSelect.setEnabled(true);
+            if (isCliSelected()) {
+                showCliModels(CliModelCatalog.readCache(selectedBackendType()), config.getCliModel(selectedBackendType()));
+                refreshCliModels(false);
+            }
+            else {
+                reloadOpenRouterProfiles();
+            }
+        }
+        finally {
+            suppressModelEvents = false;
+        }
+    }
+
+    private void reloadOpenRouterProfiles() {
+        suppressModelEvents = true;
+        try {
+            final DocearAiConfig config = new DocearAiConfig();
             final DefaultComboBoxModel model = new DefaultComboBoxModel();
             final List profiles = McpRuntimeFacade.safeListProfiles();
             final String selectedId = config.getLlmProfileId();
@@ -601,7 +651,7 @@ public class AiChatSidebar extends JPanel {
                     final String modelName = row.get("model") == null ? "" : String.valueOf(row.get("model"));
                     final boolean isDefault = Boolean.TRUE.equals(row.get("isDefault"));
                     final String label = (isDefault ? "\u2605 " : "") + name
-                            + (modelName.length() > 0 ? (" · " + modelName) : "");
+                            + (modelName.length() > 0 ? (" \u00b7 " + modelName) : "");
                     model.addElement(new ProfileItem(id, label));
                     if (selectedId != null && selectedId.equals(id)) {
                         selectedIndex = model.getSize() - 1;
@@ -615,26 +665,143 @@ public class AiChatSidebar extends JPanel {
             if (model.getSize() > 0) {
                 profileSelect.setSelectedIndex(Math.max(0, Math.min(selectedIndex, model.getSize() - 1)));
             }
-            final boolean openRouter = backendSelect.getSelectedIndex() == 0;
-            profileSelect.setEnabled(openRouter);
+            profileSelect.setEnabled(true);
         }
         finally {
             suppressModelEvents = false;
         }
     }
 
+    private void refreshCliModels(final boolean fromPopup) {
+        final String backend = selectedBackendType();
+        if (!CliModelCatalog.isCliBackend(backend)) {
+            return;
+        }
+        final long age = CliModelCatalog.cacheAgeMillis(backend);
+        if (!fromPopup && age < 120000L) {
+            return;
+        }
+        if (fromPopup && age < 20000L) {
+            return;
+        }
+        if (cliRefreshRunning && backend.equals(cliRefreshBackend)) {
+            return;
+        }
+        cliRefreshRunning = true;
+        cliRefreshBackend = backend;
+        final int serial = ++modelLoadSerial;
+        final List cached = CliModelCatalog.readCache(backend);
+        if (cached == null || cached.isEmpty()) {
+            showCliModels(cached, new DocearAiConfig().getCliModel(backend));
+        }
+        new SwingWorker<List, Void>() {
+            protected List doInBackground() {
+                return CliModelCatalog.refresh(backend);
+            }
+
+            protected void done() {
+                if (serial == modelLoadSerial) {
+                    cliRefreshRunning = false;
+                }
+                if (serial != modelLoadSerial || !backend.equals(selectedBackendType())) {
+                    return;
+                }
+                try {
+                    showCliModels(get(), new DocearAiConfig().getCliModel(backend));
+                }
+                catch (Exception e) {
+                    LogUtils.warn("CLI model list failed: " + e.getMessage());
+                    if (profileSelect.getItemCount() == 0) {
+                        showCliPlaceholder("\u672a\u80fd\u8bfb\u53d6\u6a21\u578b");
+                    }
+                }
+            }
+        }.execute();
+    }
+
+    private void showCliModels(List entries, String selectedId) {
+        suppressModelEvents = true;
+        try {
+            final DefaultComboBoxModel model = new DefaultComboBoxModel();
+            int selectedIndex = -1;
+            if (entries != null) {
+                for (int i = 0; i < entries.size(); i++) {
+                    final Object row = entries.get(i);
+                    if (!(row instanceof CliModelCatalog.Entry)) {
+                        continue;
+                    }
+                    final CliModelCatalog.Entry entry = (CliModelCatalog.Entry) row;
+                    model.addElement(new ProfileItem(entry.id, entry.label));
+                    if (selectedId != null && selectedId.equals(entry.id)) {
+                        selectedIndex = model.getSize() - 1;
+                    }
+                }
+            }
+            if (model.getSize() == 0) {
+                model.addElement(new ProfileItem("", "\u6b63\u5728\u8bfb\u53d6\u6a21\u578b\u2026"));
+                selectedIndex = 0;
+            }
+            else if (selectedId != null && selectedId.length() > 0 && selectedIndex < 0) {
+                model.insertElementAt(new ProfileItem(selectedId, selectedId), 0);
+                selectedIndex = 0;
+            }
+            else if (selectedIndex < 0) {
+                selectedIndex = 0;
+            }
+            profileSelect.setModel(model);
+            profileSelect.setSelectedIndex(selectedIndex);
+            profileSelect.setEnabled(true);
+        }
+        finally {
+            suppressModelEvents = false;
+        }
+    }
+
+    private void showCliPlaceholder(String label) {
+        suppressModelEvents = true;
+        try {
+            final DefaultComboBoxModel model = new DefaultComboBoxModel();
+            model.addElement(new ProfileItem("", label));
+            profileSelect.setModel(model);
+            profileSelect.setSelectedIndex(0);
+            profileSelect.setEnabled(true);
+        }
+        finally {
+            suppressModelEvents = false;
+        }
+    }
+
+    private boolean isCliSelected() {
+        return backendSelect.getSelectedIndex() > 0;
+    }
+
+    private String selectedBackendType() {
+        if (backendSelect.getSelectedIndex() == 2) {
+            return "cursor_cli";
+        }
+        if (backendSelect.getSelectedIndex() == 1) {
+            return "copilot_cli";
+        }
+        return "openrouter";
+    }
+
+    private static int backendIndex(String backend) {
+        if ("cursor_cli".equalsIgnoreCase(backend)) {
+            return 2;
+        }
+        if ("copilot_cli".equalsIgnoreCase(backend)) {
+            return 1;
+        }
+        return 0;
+    }
+
     private void applyBackendSelection() {
         final DocearAiConfig config = new DocearAiConfig();
-        if (backendSelect.getSelectedIndex() == 1) {
-            config.setBackendType("copilot_cli");
-        }
-        else {
-            config.setBackendType("openrouter");
-        }
-        profileSelect.setEnabled(backendSelect.getSelectedIndex() == 0);
+        config.setBackendType(selectedBackendType());
         if (aiController != null) {
             aiController.reloadBackend();
         }
+        reloadModelSelectors();
         refreshContextStatus();
     }
 
@@ -643,8 +810,17 @@ public class AiChatSidebar extends JPanel {
         if (!(item instanceof ProfileItem)) {
             return;
         }
+        final ProfileItem profile = (ProfileItem) item;
+        if (profile.id.length() == 0) {
+            return;
+        }
         final DocearAiConfig config = new DocearAiConfig();
-        config.setLlmProfileId(((ProfileItem) item).id);
+        if (isCliSelected()) {
+            config.setCliModel(selectedBackendType(), profile.id);
+        }
+        else {
+            config.setLlmProfileId(profile.id);
+        }
         if (aiController != null) {
             aiController.reloadBackend();
         }
@@ -663,6 +839,15 @@ public class AiChatSidebar extends JPanel {
         public String toString() {
             return label;
         }
+    }
+
+    private boolean hasChatMessages() {
+        for (int i = 0; i < messagesPanel.getComponentCount(); i++) {
+            if (messagesPanel.getComponent(i) instanceof AiChatMessagePanel) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void restoreChatHistory(MapModel map) {

@@ -625,6 +625,10 @@ public class TreeView extends JPanel implements IWorkspaceView, ComponentCollaps
 		workspaceBox.validate();
 	}
 	
+	public void reloadExpandedFromDisk() {
+		getExpandedStateHandler().reloadFromDisk();
+	}
+
 	private ExpandedStateHandler getExpandedStateHandler() {
 		if(expandedStateHandler == null) {
 			expandedStateHandler = new ExpandedStateHandler(this);

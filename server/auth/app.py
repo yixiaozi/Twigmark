@@ -750,9 +750,10 @@ class AuthHandler(BaseHTTPRequestHandler):
                     try:
                         sync_store.ensure_sync_schema(conn)
                         head = sync_store.get_head(conn, user["id"])
+                        commit_count = sync_store.count_commits(conn, user["id"])
                     finally:
                         conn.close()
-                self._send(200, {"ok": True, "head": head})
+                self._send(200, {"ok": True, "head": head, "commitCount": commit_count})
                 return
             if path_norm == "/api/sync/history":
                 user = resolve_session(self._bearer())

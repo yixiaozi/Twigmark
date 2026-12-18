@@ -437,9 +437,6 @@
 			<fileset dir="docear_launch4j" includes="*.ini" />
 		</copy>
 		<copy file="${script}/docear.bat" tofile="${build}/twigmark.bat" />
-		<copy file="${script}/docear-javafx.bat" tofile="${build}/twigmark-javafx.bat" />
-		<copy file="${script}/twigmark.png" tofile="${build}/twigmark.png" failonerror="false" />
-		<copy file="docear_launch4j/docearConsole.exe" tofile="${build}/twigmarkConsole.exe" failonerror="false" />
 		<delete file="${build}/docear.bat" />
 		<delete file="${build}/docear-javafx.bat" />
 		<delete file="${build}/docear.exe" />
@@ -509,11 +506,12 @@
 		<zip destfile="${dist}/${ApplicationNameToLowerCase}_windows.zip" compress="true">
 			<zipfileset dir="${build}" prefix="${ApplicationNameToLowerCase}-${ver}">
 				<exclude name="${ApplicationNameToLowerCase}.sh" />
+				<exclude name="gitinfo.txt" />
+				<exclude name="twigmark.png" />
+				<exclude name="twigmarkConsole.exe" />
+				<exclude name="twigmark-javafx.bat" />
 				<!-- JavaFX JRE is injected at deploy time from cache/javafx/jre (avoid clean lock + huge zip). -->
 				<exclude name="jre/**" />
-			</zipfileset>
-			<zipfileset dir="${root}" prefix="${ApplicationNameToLowerCase}-${ver}">
-				<include name="${license}" />
 			</zipfileset>
 		</zip>
 		<!-- Linux / all-platform packages disabled for now (Windows-only dev build)

@@ -74,6 +74,7 @@ class MapViewTabs implements IMapViewChangeListener {
 	private final JPanel tabShell;
 	private Component tabGroupChrome;
 	private TabVisibilityFilter visibilityFilter;
+	private TabPinLookup tabPinLookup;
 	private TabsChangedListener tabsChangedListener;
 	private TabPopupMenuProvider tabPopupMenuProvider;
 	private TabOutsideFilterHandler outsideFilterHandler;
@@ -94,6 +95,11 @@ class MapViewTabs implements IMapViewChangeListener {
 
 	interface TabVisibilityFilter {
 		boolean isVisible(Component tabKey);
+	}
+
+	/** Pinned map tabs stay visible and sort ahead of the rest. Independent of groups. */
+	interface TabPinLookup {
+		boolean isPinned(Component tabKey);
 	}
 
 	interface TabsChangedListener {
@@ -177,6 +183,15 @@ class MapViewTabs implements IMapViewChangeListener {
 	void setTabVisibilityFilter(final TabVisibilityFilter filter) {
 		visibilityFilter = filter;
 		rebuildVisibleTabs(null);
+	}
+
+	void setTabPinLookup(final TabPinLookup lookup) {
+		tabPinLookup = lookup;
+		rebuildVisibleTabs(null);
+	}
+
+	private boolean isPinnedTab(final Component tabKey) {
+		return tabPinLookup != null && tabKey != null && tabPinLookup.isPinned(tabKey);
 	}
 
 	void setTabsChangedListener(final TabsChangedListener listener) {
@@ -804,12 +819,26 @@ class MapViewTabs implements IMapViewChangeListener {
 			}
 			visibleTabKeys.clear();
 			int selectVisible = -1;
-			for (int i = 0; i < mTabbedPaneMapViews.size(); i++) {
-				final Component tabKey = mTabbedPaneMapViews.get(i);
-				if (!isAllowedByFilter(tabKey)) {
-					continue;
+			final List ordered = new LinkedList();
+			for (int pass = 0; pass < 2; pass++) {
+				for (int i = 0; i < mTabbedPaneMapViews.size(); i++) {
+					final Component tabKey = mTabbedPaneMapViews.get(i);
+					if (!isAllowedByFilter(tabKey)) {
+						continue;
+					}
+					final boolean pinned = isPinnedTab(tabKey);
+					if ((pass == 0) != pinned) {
+						continue;
+					}
+					ordered.add(tabKey);
 				}
-				final String title = formatTabTitle(resolveTabTitle(tabKey));
+			}
+			for (int i = 0; i < ordered.size(); i++) {
+				final Component tabKey = (Component) ordered.get(i);
+				String title = formatTabTitle(resolveTabTitle(tabKey));
+				if (isPinnedTab(tabKey)) {
+					title = "● " + title;
+				}
 				final int visibleIndex = mTabbedPane.getTabCount();
 				mTabbedPane.insertTab(title, null, new JPanel(), null, visibleIndex);
 				visibleTabKeys.add(tabKey);

@@ -100,6 +100,7 @@ public final class EncryptionConfig {
 	private static void saveProperties(final File file, final Properties props) {
 		FileOutputStream out = null;
 		try {
+			org.freeplane.core.util.FileWriteUnlock.prepare(file);
 			out = new FileOutputStream(file);
 			props.store(out, "Docear encryption settings (local only; password stored encrypted)");
 		}

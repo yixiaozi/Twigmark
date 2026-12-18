@@ -102,6 +102,41 @@ final class GitCommand {
 		return runInternal(repoDir, false, args);
 	}
 
+	/** Writes stdout bytes only. Stderr goes to a side file so warnings never enter the snapshot. */
+	static boolean exportStdout(final File repoDir, final File dest, final String... args) {
+		if (repoDir == null || dest == null) {
+			return false;
+		}
+		Process process = null;
+		File err = null;
+		try {
+			final ProcessBuilder builder = new ProcessBuilder(buildCommand(repoDir, false, args));
+			builder.directory(repoDir);
+			ensureMinimalEnvironment(builder);
+			final File parent = dest.getParentFile();
+			if (parent != null && !parent.exists()) {
+				parent.mkdirs();
+			}
+			err = new File(dest.getAbsolutePath() + ".err");
+			builder.redirectOutput(dest);
+			builder.redirectError(err);
+			process = builder.start();
+			final int code = process.waitFor();
+			return code == 0 && dest.isFile();
+		}
+		catch (Exception ex) {
+			return false;
+		}
+		finally {
+			if (process != null) {
+				process.destroy();
+			}
+			if (err != null) {
+				err.delete();
+			}
+		}
+	}
+
 	static Result runRemote(final File repoDir, final String... args) {
 		return runInternal(repoDir, true, args);
 	}

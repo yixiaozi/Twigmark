@@ -71,6 +71,28 @@ public final class TimelineSyncSettings {
 		return settings;
 	}
 
+	/**
+	 * Write account fields from sync. Machine name stays this computer's name.
+	 * A missing or unreadable payload is ignored by the caller.
+	 */
+	public static void importSynced(final boolean enabledFlag, final boolean autoFlag, final String urlValue,
+	        final String usernameValue, final String passwordValue, final String softwareValue, final String tagValue,
+	        final boolean privateFlag, final String tokenValue, final long tokenExp) {
+		final TimelineSyncSettings settings = new TimelineSyncSettings();
+		settings.enabled = enabledFlag;
+		settings.auto = autoFlag;
+		settings.url = urlValue == null ? "" : urlValue;
+		settings.username = usernameValue == null ? "" : usernameValue;
+		settings.password = passwordValue == null ? "" : passwordValue;
+		settings.softwareName = softwareValue == null ? "" : softwareValue;
+		settings.tag = tagValue == null ? "" : tagValue;
+		settings.markPrivate = privateFlag;
+		settings.machineName = localHostName();
+		settings.token = tokenValue == null ? "" : tokenValue;
+		settings.tokenExpMillis = tokenExp;
+		settings.write();
+	}
+
 	public void save() {
 		normalize();
 		final TimelineSyncSettings previous = readRaw();

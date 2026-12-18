@@ -136,6 +136,16 @@ public class ExpandedStateHandler implements TreeExpansionListener, WorkspaceMod
 		model.addWorldModelListener(this);
 	}
 
+	/** Re-read the file. Paths that are not in the tree are left untouched. */
+	public void reloadFromDisk() {
+		synchronized (expandedNodeKeys) {
+			expandedNodeKeys.clear();
+		}
+		loaded = false;
+		ensureLoaded();
+		restoreExpandedStates();
+	}
+
 	public void restoreExpandedStates() {
 		final WorkspaceTreeModel model = resolveModel();
 		if (model != null) {

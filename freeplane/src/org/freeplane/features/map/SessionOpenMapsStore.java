@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
 
+import org.freeplane.core.util.FileWriteUnlock;
 import org.freeplane.core.util.LocalMachineId;
 import org.freeplane.core.util.LogUtils;
 import org.freeplane.core.util.MindMapDataRootResolver;
@@ -43,6 +44,8 @@ public final class SessionOpenMapsStore {
 	private boolean loaded;
 	/** Once true, refuse further writes so quit-time tab closes cannot wipe the list. */
 	private volatile boolean frozen;
+	/** Disk write failed (often a hidden file). The next save must retry even if the list did not change. */
+	private boolean lastSaveFailed;
 
 	private SessionOpenMapsStore() {
 	}
@@ -60,6 +63,11 @@ public final class SessionOpenMapsStore {
 	 */
 	public void freeze() {
 		frozen = true;
+	}
+
+	/** Quit was cancelled. Allow later open/close to update the session file again. */
+	public void unfreeze() {
+		frozen = false;
 	}
 
 	public boolean isFrozen() {
@@ -93,7 +101,7 @@ public final class SessionOpenMapsStore {
 		if (last == null ? oldLast != null : !last.equals(oldLast)) {
 			dirty = true;
 		}
-		if (!dirty) {
+		if (!dirty && !lastSaveFailed) {
 			return;
 		}
 
@@ -260,10 +268,13 @@ public final class SessionOpenMapsStore {
 		}
 		OutputStreamWriter writer = null;
 		try {
+			FileWriteUnlock.prepare(file);
 			writer = new OutputStreamWriter(new FileOutputStream(file), CHARSET);
 			properties.store(writer, "Docear open maps session (crash-safe; rewritten on every map open/close/focus)");
+			lastSaveFailed = false;
 		}
 		catch (final Exception e) {
+			lastSaveFailed = true;
 			LogUtils.warn("Could not save session-open-maps state", e);
 		}
 		finally {

@@ -134,8 +134,8 @@ public final class MapTagFilterService {
 		}
 		// Prefer Freeplane Filter pipeline (ancestors kept via toolbar default / explicit Filter).
 		filterController.getShowAncestors().setSelected(true);
-		filterController.getShowDescendants().setSelected(false);
-		final Filter filter = new Filter(condition, true, false, false);
+		filterController.getShowDescendants().setSelected(true);
+		final Filter filter = new Filter(condition, true, true, false);
 		filterController.applyFilter(filter, map, true);
 	}
 
@@ -145,7 +145,7 @@ public final class MapTagFilterService {
 			return;
 		}
 		if (map != null) {
-			final Filter transparent = new Filter(null, true, false, false);
+			final Filter transparent = new Filter(null, true, true, false);
 			filterController.applyFilter(transparent, map, true);
 		}
 		else {

@@ -143,7 +143,7 @@ else {
 
 New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 
-$patterns = @("twigmark_windows.zip", "docear_windows.zip", "twigmark_windows.zip.MD5", "docear_windows.zip.MD5", "gitinfo-*.txt", "history_en.txt")
+$patterns = @("twigmark_windows.zip", "docear_windows.zip", "twigmark_windows.zip.MD5", "docear_windows.zip.MD5")
 foreach ($pat in $patterns) {
     Get-ChildItem -Path $distDir -Filter $pat -ErrorAction SilentlyContinue | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination (Join-Path $TargetDir $_.Name) -Force
@@ -282,7 +282,7 @@ if ((Test-Path -LiteralPath $targetLauncher) -and ($installDir -ne $TargetDir)) 
         Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
         Write-Host "Replaced $dirName"
     }
-    foreach ($name in @("framework.jar", "freeplanelauncher.jar", "twigmark.exe", "twigmarkConsole.exe", "twigmark.bat", "twigmark-javafx.bat", "twigmark.png", "license.txt", "init.xargs", "props.xargs")) {
+    foreach ($name in @("framework.jar", "freeplanelauncher.jar", "twigmark.exe", "twigmark.bat", "init.xargs", "props.xargs")) {
         $srcFile = Join-Path $installDir $name
         if (Test-Path -LiteralPath $srcFile) {
             Copy-Item -LiteralPath $srcFile -Destination (Join-Path $TargetDir $name) -Force
@@ -334,7 +334,7 @@ if ((-not [string]::IsNullOrWhiteSpace($dailyInstall)) -and (Test-Path $dailyIns
             Write-Host "Updated plugins"
         }
         # Keep root launchers / framework jars in sync with the new package.
-        foreach ($name in @("framework.jar", "freeplanelauncher.jar", "twigmark.exe", "twigmarkConsole.exe", "twigmark.bat", "twigmark-javafx.bat", "twigmark.png")) {
+        foreach ($name in @("framework.jar", "freeplanelauncher.jar", "twigmark.exe", "twigmark.bat")) {
             $src = Join-Path $installDir $name
             if (Test-Path $src) {
                 Copy-Item -Path $src -Destination (Join-Path $dailyInstall $name) -Force
@@ -400,6 +400,27 @@ function Remove-LegacyDocearNames([string] $Dir) {
 Remove-LegacyDocearNames $installDir
 if ($launchDir -ne $installDir) {
     Remove-LegacyDocearNames $launchDir
+}
+
+function Remove-InstallClutter([string] $Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir) -or !(Test-Path -LiteralPath $Dir)) {
+        return
+    }
+    foreach ($name in @(".gitignore", "gitinfo.txt", "history_en.txt", "license.txt", "twigmark.png", "twigmarkConsole.exe", "twigmark-javafx.bat")) {
+        $path = Join-Path $Dir $name
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Force
+            Write-Host "Removed $path"
+        }
+    }
+    Get-ChildItem -Path $Dir -Filter "gitinfo-*.txt" -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Force
+        Write-Host "Removed $($_.FullName)"
+    }
+}
+Remove-InstallClutter $installDir
+if ($launchDir -ne $installDir) {
+    Remove-InstallClutter $launchDir
 }
 
 Write-Step "Verify installed layout"

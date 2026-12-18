@@ -176,6 +176,7 @@ public class OpenAiCompatibleBackend implements AiBackend {
 			if (code >= 400) {
 				throw new IllegalStateException("LLM HTTP " + code + ": " + trim(body, 800));
 			}
+			org.docear.plugin.ai.usage.AiProviderUsage.recordOpenAiBody(new org.docear.plugin.ai.DocearAiConfig().getBackendType(), body);
 			final String content = extractAssistantContent(body);
 			if (listener != null && content.length() > 0) {
 				listener.onChunk(content);

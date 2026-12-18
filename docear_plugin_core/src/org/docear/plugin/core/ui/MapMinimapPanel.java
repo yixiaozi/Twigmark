@@ -91,12 +91,38 @@ public class MapMinimapPanel extends JPanel {
 		countLabel.setFont(countLabel.getFont().deriveFont(Font.PLAIN, 11f));
 		countLabel.setForeground(HEADER_FG);
 
-		toggleButton = new JButton(collapsed ? "□" : "–");
-		toggleButton.setMargin(new java.awt.Insets(0, 4, 0, 4));
+		toggleButton = new JButton() {
+			private static final long serialVersionUID = 1L;
+
+			public Dimension getPreferredSize() {
+				return new Dimension(18, 16);
+			}
+
+			public Dimension getMinimumSize() {
+				return getPreferredSize();
+			}
+
+			public Dimension getMaximumSize() {
+				return getPreferredSize();
+			}
+
+			protected void paintComponent(final Graphics g) {
+				final Graphics2D g2 = (Graphics2D) g.create();
+				g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+				g2.setColor(HEADER_FG);
+				final int cx = getWidth() / 2;
+				final int cy = getHeight() / 2;
+				final int[] xs = new int[] { cx - 5, cx + 5, cx };
+				final int[] ys = collapsed ? new int[] { cy - 3, cy - 3, cy + 4 } : new int[] { cy + 3, cy + 3, cy - 4 };
+				g2.fillPolygon(xs, ys, 3);
+				g2.dispose();
+			}
+		};
+		toggleButton.setMargin(new java.awt.Insets(0, 0, 0, 0));
 		toggleButton.setFocusable(false);
 		toggleButton.setBorderPainted(false);
 		toggleButton.setContentAreaFilled(false);
-		toggleButton.setForeground(HEADER_FG);
+		toggleButton.setOpaque(false);
 		toggleButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 		toggleButton.setToolTipText(TextUtils.getText("docear.map_minimap.toggle"));
 		toggleButton.addActionListener(new ActionListener() {
@@ -151,7 +177,8 @@ public class MapMinimapPanel extends JPanel {
 	}
 
 	private void applyCollapsedUi() {
-		toggleButton.setText(collapsed ? "□" : "–");
+		toggleButton.setToolTipText(collapsed ? "\u5c55\u5f00\u7f29\u7565\u56fe" : "\u6536\u8d77\u7f29\u7565\u56fe");
+		toggleButton.repaint();
 		canvas.setVisible(!collapsed);
 		revalidate();
 	}

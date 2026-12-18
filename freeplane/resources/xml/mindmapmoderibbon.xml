@@ -267,11 +267,6 @@
 				    <ribbon_action action="NextNodeAction.FORWARD_N_FOLD" accelerator="control shift RIGHT" />
                 </ribbon_action>
 			</ribbon_band>
-			<ribbon_band name="goto" resize_policies="Mirror">
-				<ribbon_action action="MoveToRootAction" accelerator="ESCAPE" priority="Top"/>
-				<ribbon_action action="FollowLinkAction" accelerator="control ENTER" />
-				<ribbon_action action="GotoNodeAction"/>
-			</ribbon_band>
 			<ribbon_band name="navigate_nodes" resize_policies="Mirror">
                 <ribbon_action action="ToggleFoldedAction" accelerator="SPACE" priority="top" >
 					<ribbon_action action="ToggleChildrenFoldedAction" accelerator="control SPACE" />
@@ -327,6 +322,8 @@
 			<ribbon_band name="help_misc" resize_policies="Mirror">
 				<ribbon_action action="OpenUserDirAction" priority="top" mandatory="true"/>
 			    <ribbon_action action="HotKeyInfoAction" priority="top" mandatory="true"/>
+			    <ribbon_action action="TwigmarkManualAction" priority="top"/>
+			    <ribbon_action action="MindMapCompareAction" priority="top"/>
 			</ribbon_band>
 		</ribbon_task>
 

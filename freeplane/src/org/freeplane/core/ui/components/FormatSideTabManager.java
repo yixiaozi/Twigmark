@@ -41,10 +41,12 @@ import org.freeplane.features.mode.Controller;
 public final class FormatSideTabManager {
 	public static final String ORDER_PROPERTY = "format.side.tab.order";
 	public static final String HIDDEN_PROPERTY = "format.side.tab.hidden";
+	public static final String SELECTED_PROPERTY = "format.side.tab.selected";
 
 	private static final Map HIDDEN_TABS = new LinkedHashMap();
 	private static boolean applying;
 	private static boolean listenersInstalled;
+	private static JTabbedPane installedTabs;
 
 	private FormatSideTabManager() {
 	}
@@ -53,6 +55,7 @@ public final class FormatSideTabManager {
 		if (tabs == null) {
 			return;
 		}
+		installedTabs = tabs;
 		if (tabs instanceof DraggableTabbedPane && !listenersInstalled) {
 			final DraggableTabbedPane draggable = (DraggableTabbedPane) tabs;
 			draggable.setTabReorderListener(new DraggableTabbedPane.TabReorderListener() {
@@ -73,6 +76,11 @@ public final class FormatSideTabManager {
 					maybePopup(tabs, e);
 				}
 			});
+			tabs.addChangeListener(new javax.swing.event.ChangeListener() {
+				public void stateChanged(final javax.swing.event.ChangeEvent e) {
+					persistSelected(tabs);
+				}
+			});
 		}
 		applyPreferences(tabs);
 	}
@@ -85,6 +93,7 @@ public final class FormatSideTabManager {
 		try {
 			applyOrder(tabs);
 			applyHidden(tabs);
+			restoreSelected(tabs);
 		}
 		finally {
 			applying = false;
@@ -93,6 +102,15 @@ public final class FormatSideTabManager {
 
 	public static void onTabsChanged(final JTabbedPane tabs) {
 		applyPreferences(tabs);
+	}
+
+	/** Re-read order and hidden titles after those properties were updated from sync. */
+	public static void reapply() {
+		if (installedTabs == null) {
+			return;
+		}
+		restoreHiddenTabs(installedTabs);
+		applyPreferences(installedTabs);
 	}
 
 	private static void maybePopup(final JTabbedPane tabs, final MouseEvent e) {
@@ -360,10 +378,50 @@ public final class FormatSideTabManager {
 
 	private static void persistOrder(final JTabbedPane tabs) {
 		ResourceController.getResourceController().setProperty(ORDER_PROPERTY, joinCsv(currentTitles(tabs)));
+		flushPreferences();
+	}
+
+	private static void persistSelected(final JTabbedPane tabs) {
+		if (tabs == null || applying || tabs.getSelectedIndex() < 0) {
+			return;
+		}
+		final String title = SideTabTitleUpdater.baseTitleAt(tabs, tabs.getSelectedIndex());
+		if (title == null || title.length() == 0) {
+			return;
+		}
+		final String previous = ResourceController.getResourceController().getProperty(SELECTED_PROPERTY, "");
+		if (title.equals(previous)) {
+			return;
+		}
+		ResourceController.getResourceController().setProperty(SELECTED_PROPERTY, title);
+		flushPreferences();
+	}
+
+	private static void restoreSelected(final JTabbedPane tabs) {
+		if (tabs == null || tabs.getTabCount() == 0) {
+			return;
+		}
+		final String wanted = ResourceController.getResourceController().getProperty(SELECTED_PROPERTY, "");
+		if (wanted == null || wanted.trim().length() == 0) {
+			return;
+		}
+		final int index = indexOfTitle(tabs, wanted.trim());
+		if (index >= 0 && tabs.getSelectedIndex() != index) {
+			tabs.setSelectedIndex(index);
+		}
 	}
 
 	private static void persistHidden() {
 		ResourceController.getResourceController().setProperty(HIDDEN_PROPERTY, joinCsv(HIDDEN_TABS.keySet()));
+		flushPreferences();
+	}
+
+	private static void flushPreferences() {
+		try {
+			ResourceController.getResourceController().saveApplicationFlagsOnly();
+		}
+		catch (final Exception ignored) {
+		}
 	}
 
 	private static List currentTitles(final JTabbedPane tabs) {

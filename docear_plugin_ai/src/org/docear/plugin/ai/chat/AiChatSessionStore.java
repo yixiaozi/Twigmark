@@ -40,11 +40,25 @@ public class AiChatSessionStore {
 
     public AiChatSession load(String mapKey) {
         ensureDirectoryExists();
-        File file = getSessionFile(mapKey);
-        if (!file.exists()) {
-            return new AiChatSession(mapKey);
+        AiChatSession direct = readSessionFile(getSessionFile(mapKey), mapKey);
+        if (direct != null && !direct.getMessages().isEmpty()) {
+            return direct;
         }
+        File legacy = findLegacySessionFile(mapKey);
+        if (legacy != null) {
+            AiChatSession recovered = readSessionFile(legacy, mapKey);
+            if (recovered != null && !recovered.getMessages().isEmpty()) {
+                LogUtils.info("Recovered AI chat history from " + legacy.getName());
+                return recovered;
+            }
+        }
+        return direct != null ? direct : new AiChatSession(mapKey);
+    }
 
+    private AiChatSession readSessionFile(File file, String mapKey) {
+        if (file == null || !file.exists()) {
+            return null;
+        }
         BufferedReader reader = null;
         try {
             reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
@@ -91,7 +105,7 @@ public class AiChatSessionStore {
             return session;
         } catch (Exception e) {
             LogUtils.warn("Failed to load chat session: " + file + ", " + e.getMessage());
-            return new AiChatSession(mapKey);
+            return null;
         } finally {
             if (reader != null) {
                 try {
@@ -143,6 +157,79 @@ public class AiChatSessionStore {
         if (file.exists()) {
             file.delete();
         }
+    }
+
+    private File findLegacySessionFile(String mapKey) {
+        File[] files = sessionDirectory.listFiles();
+        if (files == null || mapKey == null) {
+            return null;
+        }
+        String fileName = fileNameOf(mapKey);
+        File current = getSessionFile(mapKey);
+        int checked = 0;
+        for (int i = 0; i < files.length && checked < 300; i++) {
+            File candidate = files[i];
+            if (candidate == null || !candidate.isFile() || !candidate.getName().endsWith(".chat")) {
+                continue;
+            }
+            if (current != null && current.equals(candidate)) {
+                continue;
+            }
+            checked++;
+            String headerKey = readHeaderMapKey(candidate);
+            if (headerKey == null || headerKey.length() == 0) {
+                continue;
+            }
+            if (headerKey.equals(mapKey) || pathMatchesFileName(headerKey, fileName)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private String readHeaderMapKey(File file) {
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"));
+            for (int i = 0; i < 30; i++) {
+                String line = reader.readLine();
+                if (line == null || "---MESSAGE---".equals(line)) {
+                    break;
+                }
+                if (line.startsWith("mapKey=")) {
+                    return line.substring("mapKey=".length()).trim();
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String fileNameOf(String mapKey) {
+        int slash = Math.max(mapKey.lastIndexOf('\\'), mapKey.lastIndexOf('/'));
+        if (slash < 0 || slash >= mapKey.length() - 1) {
+            return mapKey;
+        }
+        return mapKey.substring(slash + 1);
+    }
+
+    private static boolean pathMatchesFileName(String mapKey, String fileName) {
+        if (fileName == null || fileName.length() < 3) {
+            return false;
+        }
+        String key = mapKey.replace('/', '\\');
+        if (key.equalsIgnoreCase(fileName)) {
+            return true;
+        }
+        return key.toLowerCase().endsWith(("\\" + fileName).toLowerCase());
     }
 
     private File getSessionFile(String mapKey) {

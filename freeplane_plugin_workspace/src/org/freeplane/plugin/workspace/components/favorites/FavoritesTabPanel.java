@@ -46,6 +46,7 @@ import javax.swing.JSplitPane;
 import javax.swing.JToggleButton;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.TransferHandler;
 
 import org.freeplane.core.resources.ResourceController;
@@ -137,6 +138,17 @@ public class FavoritesTabPanel extends JPanel {
 		});
 		add(splitPane, BorderLayout.CENTER);
 		store.addChangeListener(refreshListener);
+		org.freeplane.plugin.workspace.features.nodepins.TagColorStore.getInstance().addChangeListener(new Runnable() {
+			public void run() {
+				SwingUtilities.invokeLater(new Runnable() {
+					public void run() {
+						groupCascade.rebuild();
+						rebuildTagButtons();
+						refreshList();
+					}
+				});
+			}
+		});
 		refreshView();
 	}
 

@@ -49,6 +49,7 @@ import org.freeplane.view.swing.map.MapView;
 final class MapSwitcherDialog extends JDialog {
 	private static final long serialVersionUID = 1L;
 	private static MapSwitcherDialog current;
+	private static long closedAt;
 
 	private static final Color PANEL = DocearUiTheme.CANVAS;
 	private static final Color TEXT = DocearUiTheme.TEXT;
@@ -81,6 +82,7 @@ final class MapSwitcherDialog extends JDialog {
 		buildUi();
 		setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
 		getRootPane().setBorder(BorderFactory.createLineBorder(HAIRLINE, 1));
+		org.docear.plugin.core.ui.FloatingPanelDismiss.install(this, MapSwitcherAction.KEY);
 		addWindowListener(new WindowAdapter() {
 			@Override
 			public void windowOpened(final WindowEvent e) {
@@ -90,6 +92,7 @@ final class MapSwitcherDialog extends JDialog {
 
 			@Override
 			public void windowClosed(final WindowEvent e) {
+				closedAt = System.currentTimeMillis();
 				if (current == MapSwitcherDialog.this) {
 					current = null;
 				}
@@ -572,12 +575,13 @@ final class MapSwitcherDialog extends JDialog {
 	static void openDialog() {
 		if (current != null && current.isDisplayable()) {
 			if (current.isVisible()) {
-				current.moveSelection(1);
-				current.toFront();
-				current.focusRoot();
+				current.dispose();
 				return;
 			}
 			current.dispose();
+		}
+		if (System.currentTimeMillis() - closedAt < 400L) {
+			return;
 		}
 		final Controller controller = Controller.getCurrentController();
 		if (controller == null || controller.getMapViewManager() == null) {

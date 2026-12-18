@@ -28,6 +28,7 @@ import java.awt.event.WindowEvent;
 
 import javax.swing.AbstractAction;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -53,6 +54,7 @@ public class EnterPasswordDialog extends JDialog {
 	private JButton jOKButton = null;
 	private JPasswordField jPasswordField = null;
 	private JPasswordField jPasswordField1 = null;
+	private JCheckBox rememberPassword = null;
 	private StringBuilder password = null;
 	private int result = EnterPasswordDialog.CANCEL;
 
@@ -133,57 +135,44 @@ public class EnterPasswordDialog extends JDialog {
 	 */
 	private javax.swing.JPanel getJContentPane() {
 		if (jContentPane == null) {
-			jLabel2 = new JLabel();
-			jLabel1 = new JLabel();
-			jLabel = new JLabel();
-			final GridBagConstraints gridBagConstraints1 = new GridBagConstraints();
-			final GridBagConstraints gridBagConstraints2 = new GridBagConstraints();
-			final GridBagConstraints gridBagConstraints3 = new GridBagConstraints();
-			final GridBagConstraints gridBagConstraints4 = new GridBagConstraints();
-			final GridBagConstraints gridBagConstraints5 = new GridBagConstraints();
-			final GridBagConstraints gridBagConstraints6 = new GridBagConstraints();
-			final GridBagConstraints gridBagConstraints7 = new GridBagConstraints();
-			jContentPane = new javax.swing.JPanel();
-			jContentPane.setLayout(new GridBagLayout());
-			gridBagConstraints1.gridx = 0;
-			gridBagConstraints1.gridy = 1;
-			gridBagConstraints1.fill = java.awt.GridBagConstraints.HORIZONTAL;
-			jLabel.setText(TextUtils.getText("accessories/plugins/EncryptNode.properties_2"));
-			gridBagConstraints2.gridx = 0;
-			gridBagConstraints2.gridy = 2;
-			gridBagConstraints2.fill = java.awt.GridBagConstraints.HORIZONTAL;
-			jLabel1.setText(TextUtils.getText("accessories/plugins/EncryptNode.properties_3"));
-			gridBagConstraints3.gridx = 1;
-			gridBagConstraints3.gridy = 1;
-			gridBagConstraints3.weightx = 1.0;
-			gridBagConstraints3.fill = java.awt.GridBagConstraints.HORIZONTAL;
-			gridBagConstraints4.gridx = 1;
-			gridBagConstraints4.gridy = 2;
-			gridBagConstraints4.weightx = 1.0;
-			gridBagConstraints4.fill = java.awt.GridBagConstraints.HORIZONTAL;
-			gridBagConstraints5.gridx = 0;
-			gridBagConstraints5.gridy = 0;
-			gridBagConstraints5.gridwidth = 2;
-			gridBagConstraints5.fill = java.awt.GridBagConstraints.HORIZONTAL;
-			gridBagConstraints5.anchor = java.awt.GridBagConstraints.CENTER;
-			gridBagConstraints5.insets = new java.awt.Insets(0, 0, 20, 0);
-			jLabel2.setText(TextUtils.getText("accessories/plugins/EncryptNode.properties_4"));
-			jLabel2.setToolTipText(TextUtils.getText("accessories/plugins/EncryptNode.properties_5"));
-			gridBagConstraints6.gridx = 0;
-			gridBagConstraints6.gridy = 3;
-			gridBagConstraints6.insets = new java.awt.Insets(20, 0, 0, 0);
-			gridBagConstraints7.gridx = 1;
-			gridBagConstraints7.gridy = 3;
-			gridBagConstraints7.insets = new java.awt.Insets(20, 0, 0, 0);
-			jContentPane.add(jLabel, gridBagConstraints1);
-			jContentPane.add(getJPasswordField(), gridBagConstraints3);
-			jContentPane.add(jLabel2, gridBagConstraints5);
+			jLabel1 = new JLabel(TextUtils.getText("accessories/plugins/EncryptNode.properties_3"));
+			jLabel = new JLabel(TextUtils.getText("accessories/plugins/EncryptNode.properties_2"));
+			final javax.swing.JPanel form = new javax.swing.JPanel(new GridBagLayout());
+			final GridBagConstraints labelConstraints = new GridBagConstraints();
+			labelConstraints.gridx = 0;
+			labelConstraints.gridy = 0;
+			labelConstraints.anchor = GridBagConstraints.WEST;
+			labelConstraints.insets = new java.awt.Insets(0, 0, 8, 8);
+			final GridBagConstraints fieldConstraints = new GridBagConstraints();
+			fieldConstraints.gridx = 1;
+			fieldConstraints.gridy = 0;
+			fieldConstraints.weightx = 1;
+			fieldConstraints.fill = GridBagConstraints.HORIZONTAL;
+			fieldConstraints.insets = new java.awt.Insets(0, 0, 8, 0);
+			form.add(jLabel, labelConstraints);
+			form.add(getJPasswordField(), fieldConstraints);
 			if (enterTwoPasswords) {
-				jContentPane.add(getJPasswordField1(), gridBagConstraints4);
-				jContentPane.add(jLabel1, gridBagConstraints2);
+				final GridBagConstraints secondLabel = (GridBagConstraints) labelConstraints.clone();
+				secondLabel.gridy = 1;
+				final GridBagConstraints secondField = (GridBagConstraints) fieldConstraints.clone();
+				secondField.gridy = 1;
+				secondField.insets = new java.awt.Insets(0, 0, 0, 0);
+				form.add(jLabel1, secondLabel);
+				form.add(getJPasswordField1(), secondField);
 			}
-			jContentPane.add(getJOKButton(), gridBagConstraints6);
-			jContentPane.add(getJCancelButton(), gridBagConstraints7);
+			rememberPassword = new JCheckBox(TextUtils.getText("EnterPasswordDialog.remember", "\u8bb0\u4f4f\u5bc6\u7801"));
+			rememberPassword.setVisible(false);
+			final javax.swing.JPanel buttons = new javax.swing.JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 8, 0));
+			buttons.add(getJOKButton());
+			buttons.add(getJCancelButton());
+			final javax.swing.JPanel bottom = new javax.swing.JPanel(new java.awt.BorderLayout());
+			bottom.setBorder(javax.swing.BorderFactory.createEmptyBorder(16, 0, 0, 0));
+			bottom.add(rememberPassword, java.awt.BorderLayout.WEST);
+			bottom.add(buttons, java.awt.BorderLayout.EAST);
+			jContentPane = new javax.swing.JPanel(new java.awt.BorderLayout());
+			jContentPane.setBorder(javax.swing.BorderFactory.createEmptyBorder(16, 16, 12, 16));
+			jContentPane.add(form, java.awt.BorderLayout.CENTER);
+			jContentPane.add(bottom, java.awt.BorderLayout.SOUTH);
 			getRootPane().setDefaultButton(getJOKButton());
 		}
 		return jContentPane;
@@ -219,7 +208,7 @@ public class EnterPasswordDialog extends JDialog {
 	 */
 	private JPasswordField getJPasswordField() {
 		if (jPasswordField == null) {
-			jPasswordField = new JPasswordField();
+			jPasswordField = new JPasswordField(24);
 		}
 		return jPasswordField;
 	}
@@ -231,7 +220,7 @@ public class EnterPasswordDialog extends JDialog {
 	 */
 	private JPasswordField getJPasswordField1() {
 		if (jPasswordField1 == null) {
-			jPasswordField1 = new JPasswordField();
+			jPasswordField1 = new JPasswordField(24);
 		}
 		return jPasswordField1;
 	}
@@ -250,15 +239,29 @@ public class EnterPasswordDialog extends JDialog {
 		return result;
 	}
 
+	/** Show the checkbox that stores this password for later Ctrl+L. */
+	public void offerRememberPassword() {
+		getJContentPane();
+		rememberPassword.setVisible(true);
+		pack();
+		setLocationRelativeTo(getOwner());
+	}
+
+	public boolean isRememberPassword() {
+		return rememberPassword != null && rememberPassword.isVisible() && rememberPassword.isSelected();
+	}
+
 	/**
 	 * This method initializes this
 	 *
 	 * @return void
 	 */
 	private void initialize() {
-		this.setTitle(TextUtils.getText("accessories/plugins/EncryptNode.properties_0"));
-		this.setSize(300, 200);
+		this.setTitle(TextUtils.getText("accessories/plugins/EncryptNode.properties_4", "\u8f93\u5165\u4f60\u7684\u5bc6\u7801"));
 		this.setContentPane(getJContentPane());
+		pack();
+		setMinimumSize(getSize());
+		setLocationRelativeTo(getOwner());
 		setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
 		addWindowListener(new WindowAdapter() {
 			@Override

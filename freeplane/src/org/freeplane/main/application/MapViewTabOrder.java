@@ -84,6 +84,33 @@ public final class MapViewTabOrder {
 		}
 	}
 
+	public interface TabPinLookup {
+		boolean isPinned(Component tabKey);
+	}
+
+	public static void setTabPinLookup(final TabPinLookup lookup) {
+		final MapViewTabs tabs = MapViewTabs.getInstance();
+		if (tabs == null) {
+			return;
+		}
+		if (lookup == null) {
+			tabs.setTabPinLookup(null);
+			return;
+		}
+		tabs.setTabPinLookup(new MapViewTabs.TabPinLookup() {
+			public boolean isPinned(final Component tabKey) {
+				return lookup.isPinned(tabKey);
+			}
+		});
+	}
+
+	public static void refreshVisibleTabs() {
+		final MapViewTabs tabs = MapViewTabs.getInstance();
+		if (tabs != null) {
+			tabs.refreshVisibleTabs();
+		}
+	}
+
 	public static void setTabVisibilityFilter(final TabVisibilityFilter filter) {
 		final MapViewTabs tabs = MapViewTabs.getInstance();
 		if (tabs == null) {
@@ -150,13 +177,6 @@ public final class MapViewTabOrder {
 				return handler.revealAll();
 			}
 		});
-	}
-
-	public static void refreshVisibleTabs() {
-		final MapViewTabs tabs = MapViewTabs.getInstance();
-		if (tabs != null) {
-			tabs.refreshVisibleTabs();
-		}
 	}
 
 	/** Force-remove a ghost/orphan tab entry that is no longer a live map view. */

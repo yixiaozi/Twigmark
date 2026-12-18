@@ -17,6 +17,7 @@ import javax.swing.JPopupMenu;
 import javax.swing.SwingUtilities;
 
 import org.freeplane.core.util.TextUtils;
+import org.freeplane.core.util.WorkingDirectoryMapPaths;
 import org.freeplane.features.map.MapModel;
 import org.freeplane.features.mode.Controller;
 import org.freeplane.features.ui.IDocumentTabView;
@@ -41,7 +42,7 @@ import org.freeplane.view.swing.map.MapView;
  */
 public final class MapTabGroupIntegration {
 
-	public static final String STORE_FILE = "map-tab-groups.properties";
+	public static final String STORE_FILE = TagGroupStore.MAP_TABS_FILE;
 	private static final String PROP_ACTIVE_GROUP = "workspace.maptabs.group.active";
 	private static final String PROP_DIRECT_ONLY = "workspace.maptabs.group.direct";
 
@@ -57,7 +58,9 @@ public final class MapTabGroupIntegration {
 			return;
 		}
 		final TagGroupStore store = TagGroupStore.getInstance(STORE_FILE);
+		migrateAssignmentKeys(store);
 		cascade = new TagGroupCascadeBar(store, PROP_ACTIVE_GROUP, PROP_DIRECT_ONLY, true);
+		cascade.setPinnedMapsSwitch(true);
 		cascade.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
 		cascade.setListener(new TagGroupCascadeBar.Listener() {
 			public void selectionChanged() {
@@ -77,6 +80,11 @@ public final class MapTabGroupIntegration {
 		MapViewTabOrder.setTabVisibilityFilter(new MapViewTabOrder.TabVisibilityFilter() {
 			public boolean isVisible(final Component tabKey) {
 				return isTabVisibleInActiveGroup(tabKey);
+			}
+		});
+		MapViewTabOrder.setTabPinLookup(new MapViewTabOrder.TabPinLookup() {
+			public boolean isPinned(final Component tabKey) {
+				return isMapPinned(tabKey);
 			}
 		});
 		MapViewTabOrder.setTabOutsideFilterHandler(new MapViewTabOrder.TabOutsideFilterHandler() {
@@ -202,6 +210,9 @@ public final class MapTabGroupIntegration {
 	}
 
 	private static boolean isTabVisibleInActiveGroup(final Component tabKey) {
+		if (isMapPinned(tabKey) && (cascade == null || cascade.isShowPinnedMaps())) {
+			return true;
+		}
 		if (cascade == null || cascade.isAllScope()) {
 			return true;
 		}
@@ -210,11 +221,27 @@ public final class MapTabGroupIntegration {
 		return cascade.tagMatchesActiveScope(key != null ? key : "");
 	}
 
+	private static boolean isMapPinned(final Component tabKey) {
+		final String key = resolveAssignmentKey(tabKey);
+		return key != null && TagGroupStore.getInstance(STORE_FILE).isMapPinned(key);
+	}
+
 	private static JPopupMenu createMoveToGroupPopup(final Component tabKey) {
 		final JPopupMenu popup = new JPopupMenu();
 		final String key = resolveAssignmentKey(tabKey);
 		if (key != null) {
 			final TagGroupStore store = TagGroupStore.getInstance(STORE_FILE);
+			final boolean pinned = store.isMapPinned(key);
+			final JMenuItem pinItem = new JMenuItem(TextUtils.getText(pinned
+					? "workspace.maptabs.unpin" : "workspace.maptabs.pin"));
+			pinItem.addActionListener(new ActionListener() {
+				public void actionPerformed(final ActionEvent e) {
+					store.setMapPinned(key, !pinned);
+					MapViewTabOrder.refreshVisibleTabs();
+				}
+			});
+			popup.add(pinItem);
+			popup.addSeparator();
 			final JMenuItem header = new JMenuItem(TextUtils.getText("workspace.maptabs.group.assign"));
 			header.setEnabled(false);
 			popup.add(header);
@@ -347,13 +374,7 @@ public final class MapTabGroupIntegration {
 		if (mapFile == null) {
 			return null;
 		}
-		String path;
-		try {
-			path = mapFile.getCanonicalFile().getAbsolutePath();
-		}
-		catch (final Exception e) {
-			path = mapFile.getAbsolutePath();
-		}
+		String path = WorkingDirectoryMapPaths.toStoragePath(mapFile);
 		if (path == null || path.length() == 0) {
 			return null;
 		}
@@ -362,5 +383,28 @@ public final class MapTabGroupIntegration {
 			path = Character.toLowerCase(path.charAt(0)) + path.substring(1);
 		}
 		return path;
+	}
+
+	/** Rewrite absolute assignment keys to paths relative to the library, so the file can sync. */
+	public static void migrateAssignmentKeys(final TagGroupStore store) {
+		if (store == null) {
+			return;
+		}
+		final List keys = store.getAssignedTagKeys();
+		for (int i = 0; i < keys.size(); i++) {
+			final String key = (String) keys.get(i);
+			if (key == null || key.length() < 2 || key.charAt(1) != ':') {
+				continue;
+			}
+			final File file = WorkingDirectoryMapPaths.resolveStoredFile(key);
+			if (file == null || !file.isFile()) {
+				continue;
+			}
+			final String relative = normalizePath(file);
+			if (relative != null && relative.length() > 0 && !relative.equals(key)) {
+				store.replaceTagKey(key, relative);
+				store.replaceMapPinKey(key, relative);
+			}
+		}
 	}
 }

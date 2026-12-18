@@ -445,9 +445,9 @@ public class MModeWorkspaceController extends AWorkspaceModeExtension {
 				sideTabLoaded.put(tabId, Boolean.TRUE);
 			}
 		}
-		rebuildSideTabs(TAB_WORKSPACE);
+		rebuildSideTabs(rememberedSideTabId());
 		sideTabs.addChangeListener(new ChangeListener() {
-			private String previousTabId = TAB_WORKSPACE;
+			private String previousTabId = rememberedSideTabId();
 
 			public void stateChanged(final ChangeEvent e) {
 				try {
@@ -458,6 +458,7 @@ public class MModeWorkspaceController extends AWorkspaceModeExtension {
 					showRelationshipGraphLoadError(t);
 				}
 				final String selectedTabId = getSelectedSideTabId();
+				persistSelectedSideTab(selectedTabId);
 				notifyRelationshipGraphTabChange(previousTabId, selectedTabId);
 				previousTabId = selectedTabId;
 			}
@@ -1343,6 +1344,70 @@ public class MModeWorkspaceController extends AWorkspaceModeExtension {
 			return placeholder;
 		}
 		return new JPanel();
+	}
+
+	/** Replace left-tab order and visibility from sync, then rebuild the bar. */
+	public void applySyncedSideTabs(final String order, final String hidden) {
+		applySyncedSideTabs(order, hidden, null);
+	}
+
+	public void applySyncedSideTabs(final String order, final String hidden, final String selected) {
+		if (order != null) {
+			getWorkspaceSettings().setProperty(WorkspaceSettings.WORKSPACE_SIDE_TAB_ORDER, order);
+		}
+		if (hidden != null) {
+			getWorkspaceSettings().setProperty(WorkspaceSettings.WORKSPACE_SIDE_TAB_HIDDEN, hidden);
+		}
+		if (selected != null && selected.length() > 0) {
+			getWorkspaceSettings().setProperty(WorkspaceSettings.WORKSPACE_SIDE_TAB_SELECTED, selected);
+		}
+		try {
+			getWorkspaceSettings().store();
+		}
+		catch (final Exception e) {
+			LogUtils.warn("could not store synced side tabs", e);
+		}
+		loadSideTabOrder();
+		loadSideTabHidden();
+		if (sideTabs == null) {
+			return;
+		}
+		final String selectedNow = selected != null && selected.length() > 0 ? selected : rememberedSideTabId();
+		rebuildSideTabs(selectedNow);
+	}
+
+	private String rememberedSideTabId() {
+		final String saved = getWorkspaceSettings().getProperty(WorkspaceSettings.WORKSPACE_SIDE_TAB_SELECTED, TAB_WORKSPACE);
+		if (saved != null && isValidSideTabId(saved) && !sideTabHidden.contains(saved)) {
+			return saved;
+		}
+		return TAB_WORKSPACE;
+	}
+
+	private void persistSelectedSideTab(final String tabId) {
+		if (tabId == null || tabId.length() == 0) {
+			return;
+		}
+		final String previous = getWorkspaceSettings().getProperty(WorkspaceSettings.WORKSPACE_SIDE_TAB_SELECTED, "");
+		if (tabId.equals(previous)) {
+			return;
+		}
+		getWorkspaceSettings().setProperty(WorkspaceSettings.WORKSPACE_SIDE_TAB_SELECTED, tabId);
+		try {
+			getWorkspaceSettings().store();
+		}
+		catch (final Exception e) {
+			LogUtils.warn("could not store selected side tab", e);
+		}
+	}
+
+	public void reloadExpandedFolders() {
+		try {
+			getWorkspaceView().reloadExpandedFromDisk();
+		}
+		catch (final Exception e) {
+			LogUtils.warn("could not restore synced folder expansion", e);
+		}
 	}
 
 	private String getSelectedSideTabId() {

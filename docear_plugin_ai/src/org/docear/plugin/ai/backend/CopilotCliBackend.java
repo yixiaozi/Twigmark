@@ -112,6 +112,7 @@ public class CopilotCliBackend implements AiBackend {
 
         File promptFile = null;
         File mcpConfigFile = null;
+        File usageFile = null;
         Process process = null;
         BufferedReader reader = null;
         try {
@@ -120,7 +121,8 @@ public class CopilotCliBackend implements AiBackend {
             if (aiConfig.isMcpEnabled()) {
                 mcpConfigFile = writeMcpConfigToTempFile(aiConfig.getMcpUrl());
             }
-            ProcessBuilder pb = new ProcessBuilder(buildPowerShellCommand(promptFile, copilotPath, mcpConfigFile));
+            usageFile = File.createTempFile("docear_ai_usage_", ".json");
+            ProcessBuilder pb = new ProcessBuilder(buildPowerShellCommand(promptFile, copilotPath, mcpConfigFile, usageFile));
             pb.redirectErrorStream(true);
             enrichPath(pb.environment());
             process = pb.start();
@@ -253,6 +255,14 @@ public class CopilotCliBackend implements AiBackend {
             if (process != null) {
                 process.destroy();
             }
+            if (usageFile != null) {
+                try {
+                    org.docear.plugin.ai.usage.AiProviderUsage.recordCopilotFile(usageFile);
+                }
+                catch (Exception ignored) {
+                }
+                usageFile.delete();
+            }
             if (promptFile != null) {
                 promptFile.delete();
             }
@@ -298,7 +308,7 @@ public class CopilotCliBackend implements AiBackend {
         return sb.toString();
     }
 
-    private List<String> buildPowerShellCommand(File promptFile, String copilotPath, File mcpConfigFile) {
+    private List<String> buildPowerShellCommand(File promptFile, String copilotPath, File mcpConfigFile, File usageFile) {
         String promptPath = escapePowerShellSingleQuoted(promptFile.getAbsolutePath());
         String copilotLiteral = escapePowerShellSingleQuoted(copilotPath);
         StringBuilder script = new StringBuilder();
@@ -306,6 +316,13 @@ public class CopilotCliBackend implements AiBackend {
         script.append("$OutputEncoding = [Console]::OutputEncoding; ");
         script.append("chcp 65001 | Out-Null; ");
         script.append("& '").append(copilotLiteral).append("' -p '@").append(promptPath).append("' -s");
+        String model = new DocearAiConfig().getCliModel("copilot_cli");
+        if (model != null && model.length() > 0) {
+            script.append(" --model '").append(escapePowerShellSingleQuoted(model)).append("'");
+        }
+        if (usageFile != null) {
+            script.append(" --usage-output-file '").append(escapePowerShellSingleQuoted(usageFile.getAbsolutePath())).append("'");
+        }
         if (mcpConfigFile != null) {
             String mcpPath = escapePowerShellSingleQuoted(mcpConfigFile.getAbsolutePath());
             script.append(" --allow-all-tools --allow-all-mcp-server-instructions");
@@ -348,6 +365,10 @@ public class CopilotCliBackend implements AiBackend {
      * 解析 copilot 可执行文件路径。
      * GUI 应用启动时通常拿不到用户级 PATH，因此需要主动搜索常见安装位置。
      */
+    String locateExecutable() {
+        return resolveCopilotExecutable();
+    }
+
     private String resolveCopilotExecutable() {
         if (resolvedCopilotPath != null) {
             return resolvedCopilotPath;

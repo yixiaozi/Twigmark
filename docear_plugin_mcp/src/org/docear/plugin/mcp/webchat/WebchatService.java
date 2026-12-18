@@ -862,11 +862,17 @@ public final class WebchatService {
 
 	public static List loadDesktopMessages(final String mapKey) throws Exception {
 		final String owner = getSharedOwnerUsername();
-		final Map conv = findDesktopConversation(owner, mapKey);
+		Map conv = findDesktopConversationFlexible(owner, mapKey);
+		if (conv == null && !LOCAL_OWNER.equals(owner)) {
+			conv = findDesktopConversationFlexible(LOCAL_OWNER, mapKey);
+		}
 		if (conv == null) {
 			return new ArrayList();
 		}
-		final Map bundle = getConversationBundle(owner, (String) conv.get("id"));
+		final String conversationOwner = nullToEmpty((String) conv.get("username"));
+		final String bundleOwner = conversationOwner.length() > 0 ? conversationOwner : owner;
+		rememberMapKey(conv, bundleOwner, mapKey);
+		final Map bundle = getConversationBundle(bundleOwner, (String) conv.get("id"));
 		final List messages = (List) bundle.get("messages");
 		return messages == null ? new ArrayList() : messages;
 	}
@@ -880,7 +886,10 @@ public final class WebchatService {
 
 	public static void clearDesktopConversation(final String mapKey) throws Exception {
 		final String owner = getSharedOwnerUsername();
-		final Map conv = findDesktopConversation(owner, mapKey);
+		Map conv = findDesktopConversationFlexible(owner, mapKey);
+		if (conv == null && !LOCAL_OWNER.equals(owner)) {
+			conv = findDesktopConversationFlexible(LOCAL_OWNER, mapKey);
+		}
 		if (conv == null) {
 			return;
 		}
@@ -891,7 +900,10 @@ public final class WebchatService {
 
 	public static String ensureDesktopConversation(final String username, final String mapKey, final String title)
 			throws Exception {
-		Map conv = findDesktopConversation(username, mapKey);
+		Map conv = findDesktopConversationFlexible(username, mapKey);
+		if (conv == null && username != null && !LOCAL_OWNER.equals(username)) {
+			conv = findDesktopConversationFlexible(LOCAL_OWNER, mapKey);
+		}
 		final long now = System.currentTimeMillis();
 		if (conv != null) {
 			final String id = (String) conv.get("id");
@@ -1003,6 +1015,99 @@ public final class WebchatService {
 			}
 		}
 		return null;
+	}
+
+	private static void rememberMapKey(final Map conv, final String username, final String mapKey) {
+		if (conv == null || mapKey == null || mapKey.length() == 0) {
+			return;
+		}
+		if (mapKey.equals(nullToEmpty((String) conv.get("mapKey")))) {
+			return;
+		}
+		try {
+			final long created = conv.get("createdAt") instanceof Long
+					? ((Long) conv.get("createdAt")).longValue() : System.currentTimeMillis();
+			WebchatDatabase.local().upsertConversation((String) conv.get("id"), username,
+					nullToEmpty((String) conv.get("title")), created, System.currentTimeMillis(),
+					WebchatDatabase.SOURCE_DESKTOP, mapKey);
+		}
+		catch (Exception e) {
+			LogUtils.warn("rememberMapKey: " + e.getMessage());
+		}
+	}
+
+	private static Map findDesktopConversationFlexible(final String username, final String mapKey) {
+		if (mapKey == null || mapKey.length() == 0) {
+			return null;
+		}
+		Map conv = findDesktopConversation(username, mapKey);
+		if (conv != null) {
+			return conv;
+		}
+		final String slash = mapKey.replace('\\', '/');
+		if (!slash.equals(mapKey)) {
+			conv = findDesktopConversation(username, slash);
+			if (conv != null) {
+				return conv;
+			}
+		}
+		final String back = mapKey.replace('/', '\\');
+		if (!back.equals(mapKey)) {
+			conv = findDesktopConversation(username, back);
+			if (conv != null) {
+				return conv;
+			}
+		}
+		return findDesktopConversationByFileName(username, mapKey);
+	}
+
+	private static Map findDesktopConversationByFileName(final String username, final String mapKey) {
+		final String fileName = fileNameOf(mapKey);
+		if (fileName.length() < 3) {
+			return null;
+		}
+		final List dbs = openAll();
+		Map best = null;
+		for (int i = 0; i < dbs.size(); i++) {
+			try {
+				final List rows = ((WebchatDatabase) dbs.get(i)).listDesktopConversations(username);
+				for (int j = 0; j < rows.size(); j++) {
+					final Map row = (Map) rows.get(j);
+					if (!pathMatchesFileName(nullToEmpty((String) row.get("mapKey")), fileName)) {
+						continue;
+					}
+					if (best == null
+							|| ((Long) row.get("updatedAt")).longValue() >= ((Long) best.get("updatedAt")).longValue()) {
+						best = row;
+					}
+				}
+			}
+			catch (Exception ignored) {
+			}
+		}
+		return best;
+	}
+
+	private static boolean pathMatchesFileName(final String mapKey, final String fileName) {
+		if (mapKey == null || fileName == null || fileName.length() == 0) {
+			return false;
+		}
+		final String key = mapKey.replace('/', '\\');
+		if (key.equalsIgnoreCase(fileName)) {
+			return true;
+		}
+		return key.toLowerCase().endsWith(("\\" + fileName).toLowerCase());
+	}
+
+	private static String fileNameOf(final String mapKey) {
+		if (mapKey == null) {
+			return "";
+		}
+		int slash = Math.max(mapKey.lastIndexOf('\\'), mapKey.lastIndexOf('/'));
+		if (slash < 0 || slash >= mapKey.length() - 1) {
+			return mapKey.trim();
+		}
+		return mapKey.substring(slash + 1).trim();
 	}
 
 	private static Map findDesktopConversation(final String username, final String mapKey) {

@@ -24,6 +24,7 @@ import java.util.Set;
 
 import org.freeplane.core.resources.ResourceController;
 import org.freeplane.core.util.MindMapDataRootResolver;
+import org.freeplane.plugin.workspace.features.colors.WorkspaceStyleReload;
 
 /**
  * HTTP client for Twigmark account auth + per-user whole-tree file sync.
@@ -37,6 +38,9 @@ public final class TwigmarkAuthClient {
 	public static final String PROP_EMAIL = "twigmark.auth.email";
 	public static final String PROP_USER_ID = "twigmark.auth.user_id";
 	public static final String DEFAULT_API_BASE = "https://twigmark.com";
+	private static Map committedHashes;
+	private static String committedHead = "";
+	private static long committedAt;
 
 	private static final int CONNECT_TIMEOUT_MS = 15000;
 	private static final int READ_TIMEOUT_MS = 120000;
@@ -177,6 +181,7 @@ public final class TwigmarkAuthClient {
 		if (localRoot == null || !localRoot.isDirectory()) {
 			throw new IOException("Local sync root is not a directory");
 		}
+		SharedConfigSync.export(localRoot);
 		final List files = new ArrayList();
 		collectFiles(localRoot, localRoot, files);
 		report(progress, "scan", 0, files.size(), "");
@@ -291,6 +296,8 @@ public final class TwigmarkAuthClient {
 		}
 		final Set wanted = new HashSet();
 		int downloaded = 0;
+		boolean styleUpdated = false;
+		boolean sharedUpdated = false;
 		report(progress, "download", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
@@ -306,26 +313,232 @@ public final class TwigmarkAuthClient {
 			}
 			writeFile(target, data);
 			downloaded++;
+			if (isLiveStylePath(entry.path)) {
+				styleUpdated = true;
+			}
+			if (SharedConfigSync.isSyncedPath(entry.path)) {
+				sharedUpdated = true;
+			}
 			if (downloaded % 5 == 0) {
 				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
 			}
 		}
 		report(progress, "download", downloaded, remoteEntries.size(), "");
+		if (styleUpdated) {
+			WorkspaceStyleReload.schedule();
+		}
+		if (sharedUpdated) {
+			SharedConfigSync.apply(localRoot);
+		}
 		// Remove local files not in remote tree (same skip rules as push collect).
 		final List localFiles = new ArrayList();
 		collectFiles(localRoot, localRoot, localFiles);
 		for (int i = 0; i < localFiles.size(); i++) {
 			final File file = (File) localFiles.get(i);
 			final String rel = relativePath(localRoot, file).replace(File.separatorChar, '/');
-			if (!wanted.contains(rel)) {
+			if (!wanted.contains(rel) && !isSharedConfigPath(rel)) {
 				file.delete();
 			}
 		}
 		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded);
 	}
 
+	/** Current server commit id, or an empty string when the account has no commit yet. */
+	public String fetchHeadId() throws IOException {
+		return fetchHead().id;
+	}
+
+	/** HEAD plus how many commits the server is keeping for this account. */
+	public HeadState fetchHead() throws IOException {
+		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
+		final String commitId = extractNestedString(headJson, "head", "id");
+		int commitCount = -1;
+		final String rawCount = extractString(headJson, "commitCount");
+		if (rawCount != null && rawCount.length() > 0 && !"null".equals(rawCount)) {
+			try {
+				commitCount = Integer.parseInt(rawCount);
+			}
+			catch (NumberFormatException ignore) {
+				commitCount = -1;
+			}
+		}
+		return new HeadState(commitId == null ? "" : commitId, commitCount);
+	}
+
+	/**
+	 * Write the last committed bytes of one relative path to a temp file.
+	 * Returns null when that path is not in the current server tree.
+	 */
+	public File materializeCommitted(final String relativePath) throws IOException {
+		if (relativePath == null || relativePath.length() == 0) {
+			return null;
+		}
+		final String wanted = relativePath.replace('\\', '/');
+		final String hash = lookupCommittedHash(wanted);
+		if (hash == null || hash.length() == 0) {
+			return null;
+		}
+		final byte[] data = downloadBlob(hash);
+		String suffix = ".bin";
+		final int dot = wanted.lastIndexOf('.');
+		if (dot >= 0 && wanted.length() - dot <= 10 && wanted.indexOf('/', dot) < 0) {
+			suffix = wanted.substring(dot);
+		}
+		final File tmp = File.createTempFile("twigmark-base-", suffix);
+		tmp.deleteOnExit();
+		writeFile(tmp, data);
+		return tmp;
+	}
+
+	private String lookupCommittedHash(final String wanted) throws IOException {
+		synchronized (TwigmarkAuthClient.class) {
+			final String head = fetchHeadId();
+			final long now = System.currentTimeMillis();
+			if (committedHashes == null || !head.equals(committedHead) || now - committedAt > 60000L) {
+				committedHashes = head.length() == 0 ? new HashMap() : loadCommittedIndex(head);
+				committedHead = head;
+				committedAt = now;
+			}
+			final Object hash = committedHashes.get(wanted);
+			return hash == null ? null : String.valueOf(hash);
+		}
+	}
+
+	private Map loadCommittedIndex(final String commitId) throws IOException {
+		final Map index = new HashMap();
+		String cursor = null;
+		while (true) {
+			String path = "/api/sync/tree?commit=" + URLEncoder.encode(commitId, "UTF-8") + "&limit=500";
+			if (cursor != null && cursor.length() > 0) {
+				path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
+			}
+			final String pageJson = request("GET", path, null, requireToken(), null);
+			final List page = extractTreeEntries(pageJson);
+			for (int i = 0; i < page.size(); i++) {
+				final TreeEntry entry = (TreeEntry) page.get(i);
+				index.put(entry.path, entry.blobHash);
+			}
+			final String next = extractString(pageJson, "nextCursor");
+			final String hasMore = extractString(pageJson, "hasMore");
+			if (next == null || next.length() == 0 || "false".equals(hasMore) || page.isEmpty()) {
+				break;
+			}
+			cursor = next;
+		}
+		return index;
+	}
+
+	/**
+	 * Bring the server tree down without wiping local work.
+	 * Missing files are downloaded. Files unchanged since the last snapshot take the server copy.
+	 * Files edited locally are left in place. Nothing already on disk is deleted.
+	 */
+	public SyncResult mergePull(final File localRoot, final SyncProgress progress) throws IOException {
+		if (localRoot == null) {
+			throw new IOException("Local sync root is required");
+		}
+		if (!localRoot.exists() && !localRoot.mkdirs()) {
+			throw new IOException("Cannot create sync root: " + localRoot.getAbsolutePath());
+		}
+		report(progress, "pull", 0, 0, "");
+		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
+		final String commitId = extractNestedString(headJson, "head", "id");
+		if (commitId == null || commitId.length() == 0) {
+			return new SyncResult(null, 0, 0, 0, 0, 0);
+		}
+		final List remoteEntries = new ArrayList();
+		String cursor = null;
+		while (true) {
+			String path = "/api/sync/tree?commit=" + URLEncoder.encode(commitId, "UTF-8") + "&limit=500";
+			if (cursor != null && cursor.length() > 0) {
+				path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
+			}
+			final String pageJson = request("GET", path, null, requireToken(), null);
+			final List page = extractTreeEntries(pageJson);
+			remoteEntries.addAll(page);
+			final String next = extractString(pageJson, "nextCursor");
+			final String hasMore = extractString(pageJson, "hasMore");
+			if (next == null || next.length() == 0 || "false".equals(hasMore) || page.isEmpty()) {
+				break;
+			}
+			cursor = next;
+		}
+		final Map baseline = TwigmarkSyncSnapshot.fingerprints();
+		final List updated = new ArrayList();
+		int downloaded = 0;
+		int kept = 0;
+		boolean styleUpdated = false;
+		boolean sharedUpdated = false;
+		report(progress, "download", 0, remoteEntries.size(), "");
+		for (int i = 0; i < remoteEntries.size(); i++) {
+			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
+			if (i % 25 == 0) {
+				report(progress, "download", i, remoteEntries.size(), entry.path);
+			}
+			final File target = new File(localRoot, entry.path.replace('/', File.separatorChar));
+			if (!target.isFile()) {
+				writeDownloaded(target, entry.blobHash);
+				updated.add(target);
+				downloaded++;
+				if (isLiveStylePath(entry.path)) {
+					styleUpdated = true;
+				}
+				if (SharedConfigSync.isSyncedPath(entry.path)) {
+					sharedUpdated = true;
+				}
+				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
+				continue;
+			}
+			final String localHash;
+			try {
+				localHash = sha256File(target);
+			}
+			catch (IOException ex) {
+				kept++;
+				continue;
+			}
+			if (entry.blobHash.equals(localHash)) {
+				updated.add(target);
+				continue;
+			}
+			final String fingerprint = target.length() + ":" + target.lastModified();
+			if (fingerprint.equals(baseline.get(entry.path))) {
+				writeDownloaded(target, entry.blobHash);
+				updated.add(target);
+				downloaded++;
+				if (isLiveStylePath(entry.path)) {
+					styleUpdated = true;
+				}
+				if (SharedConfigSync.isSyncedPath(entry.path)) {
+					sharedUpdated = true;
+				}
+				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
+			}
+			else {
+				kept++;
+			}
+		}
+		if (styleUpdated) {
+			WorkspaceStyleReload.schedule();
+		}
+		if (sharedUpdated) {
+			SharedConfigSync.apply(localRoot);
+		}
+		TwigmarkSyncSnapshot.applyMerge(localRoot, commitId, updated);
+		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded, 0, kept);
+	}
+
+	private void writeDownloaded(final File target, final String blobHash) throws IOException {
+		final byte[] data = downloadBlob(blobHash);
+		final File parent = target.getParentFile();
+		if (parent != null && !parent.exists() && !parent.mkdirs()) {
+			throw new IOException("Cannot create directory: " + parent.getAbsolutePath());
+		}
+		writeFile(target, data);
+	}
+
 	public List fetchHistory(final int limit) throws IOException {
-		final int capped = limit < 1 ? 1 : Math.min(limit, 50);
+		final int capped = limit < 1 ? 1 : Math.min(limit, 100);
 		final String json = request("GET", "/api/sync/history?limit=" + capped, null, requireToken(), null);
 		final List items = new ArrayList();
 		final int commits = json.indexOf("\"commits\"");
@@ -341,12 +554,13 @@ public final class TwigmarkAuthClient {
 			if (obj < 0) {
 				break;
 			}
-			final int end = json.indexOf('}', obj);
+			final int end = endOfJsonObject(json, obj);
 			if (end < 0) {
 				break;
 			}
 			final String slice = json.substring(obj, end + 1);
 			final String id = extractString(slice, "id");
+			final String parentId = extractString(slice, "parentId");
 			final String message = extractString(slice, "message");
 			final String created = extractString(slice, "createdAt");
 			final String count = extractString(slice, "entryCount");
@@ -363,7 +577,8 @@ public final class TwigmarkAuthClient {
 			catch (Exception ignore) {
 			}
 			if (id != null && id.length() > 0) {
-				items.add(new HistoryItem(id, message == null ? "" : message, createdAt, entryCount));
+				items.add(new HistoryItem(id, parentId == null ? "" : parentId,
+				        message == null ? "" : message, createdAt, entryCount));
 			}
 			idx = end + 1;
 			if (json.indexOf(']', idx) >= 0 && json.indexOf('{', idx) > json.indexOf(']', idx)) {
@@ -477,7 +692,7 @@ public final class TwigmarkAuthClient {
 			while (p < inner.length()) {
 				final char c = inner.charAt(p++);
 				if (c == '\\' && p < inner.length()) {
-					sb.append(inner.charAt(p++));
+					p = appendJsonEscape(sb, inner, p);
 				}
 				else if (c == '"') {
 					break;
@@ -538,14 +753,69 @@ public final class TwigmarkAuthClient {
 		void onProgress(String stage, int done, int total, String detail);
 	}
 
+	public List listTree(final String commitId) throws IOException {
+		final List entries = new ArrayList();
+		if (commitId == null || commitId.length() == 0) {
+			return entries;
+		}
+		String cursor = null;
+		while (true) {
+			String path = "/api/sync/tree?commit=" + URLEncoder.encode(commitId, "UTF-8") + "&limit=500";
+			if (cursor != null && cursor.length() > 0) {
+				path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
+			}
+			final String pageJson = request("GET", path, null, requireToken(), null);
+			final List page = extractTreeEntries(pageJson);
+			for (int i = 0; i < page.size(); i++) {
+				final TreeEntry entry = (TreeEntry) page.get(i);
+				entries.add(new SyncPath(entry.path, entry.blobHash, entry.size));
+			}
+			final String next = extractString(pageJson, "nextCursor");
+			final String hasMore = extractString(pageJson, "hasMore");
+			if (next == null || next.length() == 0 || "false".equals(hasMore) || page.isEmpty()) {
+				break;
+			}
+			cursor = next;
+		}
+		return entries;
+	}
+
+	public void saveBlob(final String hash, final File dest) throws IOException {
+		final byte[] data = downloadBlob(hash);
+		final File parent = dest.getParentFile();
+		if (parent != null && !parent.exists() && !parent.mkdirs()) {
+			throw new IOException("Cannot create directory: " + parent.getAbsolutePath());
+		}
+		writeFile(dest, data);
+	}
+
+	public static final class SyncPath {
+		public final String path;
+		public final String blobHash;
+		public final int size;
+
+		public SyncPath(final String path, final String blobHash, final int size) {
+			this.path = path == null ? "" : path;
+			this.blobHash = blobHash == null ? "" : blobHash;
+			this.size = size;
+		}
+	}
+
 	public static final class HistoryItem {
 		public final String id;
+		public final String parentId;
 		public final String message;
 		public final long createdAt;
 		public final int entryCount;
 
 		public HistoryItem(final String id, final String message, final long createdAt, final int entryCount) {
+			this(id, "", message, createdAt, entryCount);
+		}
+
+		public HistoryItem(final String id, final String parentId, final String message, final long createdAt,
+		        final int entryCount) {
 			this.id = id;
+			this.parentId = parentId == null || "null".equals(parentId) ? "" : parentId;
 			this.message = message;
 			this.createdAt = createdAt;
 			this.entryCount = entryCount;
@@ -558,19 +828,26 @@ public final class TwigmarkAuthClient {
 		public final int blobsUploaded;
 		public final int blobsDownloaded;
 		public final int skipped;
+		public final int keptLocal;
 
 		public SyncResult(final String commitId, final int entryCount, final int blobsUploaded,
 		        final int blobsDownloaded) {
-			this(commitId, entryCount, blobsUploaded, blobsDownloaded, 0);
+			this(commitId, entryCount, blobsUploaded, blobsDownloaded, 0, 0);
 		}
 
 		public SyncResult(final String commitId, final int entryCount, final int blobsUploaded,
 		        final int blobsDownloaded, final int skipped) {
+			this(commitId, entryCount, blobsUploaded, blobsDownloaded, skipped, 0);
+		}
+
+		public SyncResult(final String commitId, final int entryCount, final int blobsUploaded,
+		        final int blobsDownloaded, final int skipped, final int keptLocal) {
 			this.commitId = commitId;
 			this.entryCount = entryCount;
 			this.blobsUploaded = blobsUploaded;
 			this.blobsDownloaded = blobsDownloaded;
 			this.skipped = skipped;
+			this.keptLocal = keptLocal;
 		}
 	}
 
@@ -830,6 +1107,7 @@ public final class TwigmarkAuthClient {
 	static List listSyncFiles(final File root) {
 		final List files = new ArrayList();
 		if (root != null && root.isDirectory()) {
+			SharedConfigSync.export(root);
 			collectFiles(root, root, files);
 		}
 		return files;
@@ -856,6 +1134,10 @@ public final class TwigmarkAuthClient {
 		for (int i = 0; i < children.length; i++) {
 			final File child = children[i];
 			final String name = child.getName();
+			if (".data".equals(name) && child.isDirectory() && dir.equals(root)) {
+				collectSharedConfig(child, out);
+				continue;
+			}
 			if (shouldSkipDir(name) && child.isDirectory()) {
 				continue;
 			}
@@ -866,6 +1148,93 @@ public final class TwigmarkAuthClient {
 				out.add(child);
 			}
 		}
+	}
+
+	/** Preferences the user chose to keep with the library. The rest of .data stays local. */
+	private static void collectSharedConfig(final File dataDir, final List out) {
+		addSharedConfig(out, new File(dataDir, "tag-colors.properties"));
+		addSharedConfig(out, new File(dataDir, "workspace-item-colors.properties"));
+		addSharedConfig(out, new File(dataDir, "tag-groups.properties"));
+		addSharedConfig(out, new File(dataDir, "favorite-tag-groups.properties"));
+		addSharedConfig(out, new File(dataDir, "map-tab-groups.properties"));
+		final File[] sessionFiles = dataDir.listFiles();
+		if (sessionFiles != null) {
+			for (int i = 0; i < sessionFiles.length; i++) {
+				final String name = sessionFiles[i].getName();
+				if (sessionFiles[i].isFile() && name.startsWith("session-open-maps") && name.endsWith(".properties")) {
+					addSharedConfig(out, sessionFiles[i]);
+				}
+			}
+		}
+		addSharedConfig(out, new File(dataDir, "auto.mmfilter"));
+		addSharedConfig(out, new File(dataDir, "scanner.xml"));
+		addSharedConfig(out, new File(dataDir, "formats.xml"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "ui-state.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "workspace-expanded.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "todoist-sync-map.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "todoist.local.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "twigmark-account.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "timeline-sync.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "sync"), "encryption.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "ribbons"), "accelerator-windows.properties"));
+		addSharedConfig(out, new File(new File(dataDir, "templates"), "standard.mm"));
+		final File[] children = dataDir.listFiles();
+		if (children == null) {
+			return;
+		}
+		for (int i = 0; i < children.length; i++) {
+			if (children[i].isDirectory()) {
+				addSharedConfig(out, new File(children[i], "favorites.settings"));
+			}
+		}
+	}
+
+	private static void addSharedConfig(final List out, final File file) {
+		if (file.isFile()) {
+			out.add(file);
+		}
+	}
+
+	private static boolean isSharedConfigPath(final String relativePath) {
+		return ".data/tag-colors.properties".equals(relativePath)
+		        || ".data/workspace-item-colors.properties".equals(relativePath)
+		        || ".data/tag-groups.properties".equals(relativePath)
+		        || ".data/favorite-tag-groups.properties".equals(relativePath)
+		        || ".data/map-tab-groups.properties".equals(relativePath)
+		        || isSessionOpenMapsPath(relativePath)
+		        || ".data/auto.mmfilter".equals(relativePath)
+		        || ".data/ribbons/accelerator-windows.properties".equals(relativePath)
+		        || ".data/templates/standard.mm".equals(relativePath)
+		        || isFavoritesSettingsPath(relativePath)
+		        || SharedConfigSync.isSyncedPath(relativePath);
+	}
+
+	/** Colors, groups, and favorites. Downloading one of these refreshes the open window. */
+	private static boolean isLiveStylePath(final String relativePath) {
+		return ".data/tag-colors.properties".equals(relativePath)
+		        || ".data/workspace-item-colors.properties".equals(relativePath)
+		        || ".data/tag-groups.properties".equals(relativePath)
+		        || ".data/favorite-tag-groups.properties".equals(relativePath)
+		        || ".data/map-tab-groups.properties".equals(relativePath)
+		        || isFavoritesSettingsPath(relativePath);
+	}
+
+	private static boolean isSessionOpenMapsPath(final String relativePath) {
+		if (relativePath == null || !relativePath.startsWith(".data/")) {
+			return false;
+		}
+		final String name = relativePath.substring(".data/".length());
+		return name.startsWith("session-open-maps") && name.endsWith(".properties") && name.indexOf('/') < 0;
+	}
+
+	private static boolean isFavoritesSettingsPath(final String relativePath) {
+		final String prefix = ".data/";
+		final String suffix = "/favorites.settings";
+		if (relativePath == null || !relativePath.startsWith(prefix) || !relativePath.endsWith(suffix)) {
+			return false;
+		}
+		final String middle = relativePath.substring(prefix.length(), relativePath.length() - suffix.length());
+		return middle.length() > 0 && middle.indexOf('/') < 0;
 	}
 
 	private static boolean shouldSkipDir(final String name) {
@@ -1043,6 +1412,68 @@ public final class TwigmarkAuthClient {
 		return v;
 	}
 
+	private static int endOfJsonObject(final String json, final int start) {
+		int depth = 0;
+		boolean inString = false;
+		boolean escape = false;
+		for (int i = start; i < json.length(); i++) {
+			final char c = json.charAt(i);
+			if (inString) {
+				if (escape) {
+					escape = false;
+				}
+				else if (c == '\\') {
+					escape = true;
+				}
+				else if (c == '"') {
+					inString = false;
+				}
+				continue;
+			}
+			if (c == '"') {
+				inString = true;
+			}
+			else if (c == '{') {
+				depth++;
+			}
+			else if (c == '}') {
+				depth--;
+				if (depth == 0) {
+					return i;
+				}
+			}
+		}
+		return -1;
+	}
+
+	/** idx points at the character after the backslash. Returns the next unread index. */
+	private static int appendJsonEscape(final StringBuilder sb, final String json, final int idx) {
+		final char esc = json.charAt(idx);
+		int next = idx + 1;
+		if (esc == 'n') {
+			sb.append('\n');
+		}
+		else if (esc == 'r') {
+			sb.append('\r');
+		}
+		else if (esc == 't') {
+			sb.append('\t');
+		}
+		else if (esc == 'u' && next + 4 <= json.length()) {
+			try {
+				sb.append((char) Integer.parseInt(json.substring(next, next + 4), 16));
+				next += 4;
+			}
+			catch (Exception ignore) {
+				sb.append(esc);
+			}
+		}
+		else {
+			sb.append(esc);
+		}
+		return next;
+	}
+
 	private static String jsonEscape(final String value) {
 		if (value == null) {
 			return "";
@@ -1145,7 +1576,7 @@ public final class TwigmarkAuthClient {
 			while (idx < json.length()) {
 				final char c = json.charAt(idx++);
 				if (c == '\\' && idx < json.length()) {
-					sb.append(json.charAt(idx++));
+					idx = appendJsonEscape(sb, json, idx);
 				}
 				else if (c == '"') {
 					break;
@@ -1165,6 +1596,16 @@ public final class TwigmarkAuthClient {
 			idx++;
 		}
 		return json.substring(start, idx);
+	}
+
+	public static final class HeadState {
+		public final String id;
+		public final int commitCount;
+
+		public HeadState(final String id, final int commitCount) {
+			this.id = id == null ? "" : id;
+			this.commitCount = commitCount;
+		}
 	}
 
 	public static final class AuthResult {

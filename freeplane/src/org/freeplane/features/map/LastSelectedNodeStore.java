@@ -159,6 +159,7 @@ public final class LastSelectedNodeStore {
 		}
 		OutputStreamWriter writer = null;
 		try {
+			org.freeplane.core.util.FileWriteUnlock.prepare(file);
 			writer = new OutputStreamWriter(new FileOutputStream(file), CHARSET);
 			properties.store(writer, "Docear last-selected node ids (sidecar; avoids rewriting .mm on every click)");
 		}

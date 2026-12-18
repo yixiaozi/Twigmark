@@ -36,7 +36,7 @@ import org.freeplane.features.mode.Controller;
  */
 public class Filter {
 	static Filter createTransparentFilter() {
-		return new Filter(null, true, false, false);
+		return new Filter(null, true, true, false);
 	}
 
 	final private boolean appliesToVisibleNodesOnly;

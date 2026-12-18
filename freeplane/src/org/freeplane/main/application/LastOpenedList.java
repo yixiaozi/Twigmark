@@ -37,6 +37,7 @@ import java.util.Set;
 
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 
 import org.freeplane.core.resources.ResourceController;
@@ -97,6 +98,15 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 	 */
 	final private Map<String, String> mRestorableToMapName = new HashMap<String, String>();
 	private Timer persistOpenedNowTimer;
+	/** True while startup is still opening the rest of the previous session. */
+	private boolean restoringSessionMaps;
+	/**
+	 * True until startup restore has finished. Early {@code saveProperties} calls
+	 * (right-tab selection, and similar) run before any map view exists; writing then
+	 * would replace the session file with an empty list.
+	 */
+	private boolean sessionRestorePending = true;
+	private boolean loggedSkippedSessionWrite;
 
 	LastOpenedList() {
 //		this.controller = controller;
@@ -236,6 +246,7 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 	public void openMapsOnStart() {
 		if (McpHeadlessFlags.isLeanMemory()) {
 			LogUtils.info("Lean memory: skip restoring session maps");
+			sessionRestorePending = false;
 			return;
 		}
 		final boolean loadLastMap = ResourceController.getResourceController().getBooleanProperty(LOAD_LAST_MAP);
@@ -272,18 +283,35 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 			if (startList.isEmpty()) {
 				appendMostRecentRestorableMap(startList);
 			}
+			if (startList.isEmpty()) {
+				sessionRestorePending = false;
+				return;
+			}
 			openSessionMapsWithoutBlockingStartup(startList, lastMap);
 			return;
 		}
+		restoringSessionMaps = true;
 		if (loadLastMap && lastMap != null && isSessionRestorableMap(lastMap)) {
 			safeOpen(lastMap, true);
+		}
+		restoringSessionMaps = false;
+		sessionRestorePending = false;
+		schedulePersistOpenedNow();
+	}
+
+	/**
+	 * Startup decided not to restore maps, or restore never started. Allow later
+	 * open/close to update the session file. No-op while the staggered restore is still running.
+	 */
+	public void finishSessionRestoreIfIdle() {
+		if (!restoringSessionMaps) {
+			sessionRestorePending = false;
 		}
 	}
 
 	/**
-	 * Open only the last focused map. Restoring every session map then switching
-	 * back forces a second full HTML layout of the focused map on the EDT and
-	 * freezes the window for minutes on large maps.
+	 * Open the last focused map first so the window appears, then the rest of the
+	 * session one at a time. Closing the app must not leave only that one map.
 	 */
 	private void openSessionMapsWithoutBlockingStartup(final List<String> startList, final String lastMap) {
 		if (startList == null || startList.isEmpty()) {
@@ -293,7 +321,7 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 		if (lastMap != null) {
 			for (int i = 0; i < startList.size(); i++) {
 				final String entry = startList.get(i);
-				if (lastMap.equals(decodeRestoreable(entry))) {
+				if (sameSessionMap(lastMap, entry)) {
 					focusedEntry = entry;
 					break;
 				}
@@ -302,11 +330,51 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 		if (focusedEntry == null) {
 			focusedEntry = startList.get(0);
 		}
-		if (startList.size() > 1) {
-			LogUtils.info("Opening last focused map only; " + (startList.size() - 1)
-			        + " other session map(s) left closed to avoid layout freeze");
-		}
+		// Block session writes before the first map opens. Opening it schedules a persist
+		// that would otherwise rewrite the file down to this one map.
+		restoringSessionMaps = true;
+		sessionRestorePending = true;
 		safeOpen(focusedEntry, true);
+		final List<String> rest = new LinkedList<String>();
+		for (int i = 0; i < startList.size(); i++) {
+			final String entry = startList.get(i);
+			if (!entry.equals(focusedEntry)) {
+				rest.add(entry);
+			}
+		}
+		if (rest.isEmpty()) {
+			restoringSessionMaps = false;
+			sessionRestorePending = false;
+			schedulePersistOpenedNow();
+			return;
+		}
+		LogUtils.info("Restoring " + rest.size() + " more session map(s) after the focused map");
+		final String restoreFocus = focusedEntry;
+		final int[] index = new int[] { 0 };
+		final Timer opener = new Timer(700, new java.awt.event.ActionListener() {
+			public void actionPerformed(final java.awt.event.ActionEvent e) {
+				if (index[0] < rest.size()) {
+					safeOpen(rest.get(index[0]), true);
+					index[0]++;
+					// Opening another map selects it. Stay on the map that was focused last time.
+					focusRestoredMap(restoreFocus);
+				}
+				if (index[0] >= rest.size()) {
+					((Timer) e.getSource()).stop();
+					focusRestoredMap(restoreFocus);
+					SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							focusRestoredMap(restoreFocus);
+							restoringSessionMaps = false;
+							sessionRestorePending = false;
+							schedulePersistOpenedNow();
+						}
+					});
+				}
+			}
+		});
+		opener.setRepeats(true);
+		opener.start();
 	}
 
 	public boolean hasRestorableSessionMaps() {
@@ -439,24 +507,50 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 		}
 		// Snapshot open maps while views still exist, then freeze so the subsequent
 		// quit-time tab closes cannot rewrite the file to open.count=0.
-		if (!SessionOpenMapsStore.getInstance().isFrozen()) {
+		if (!sessionWritesBlocked()) {
 			syncCurrentlyOpenedFromViews();
 			persistOpenedNowNow();
-			SessionOpenMapsStore.getInstance().freeze();
 		}
 		ResourceController.getResourceController().setProperty(WorkingDirectoryMapPaths.propertyKey(LAST_OPENED),
 		    ConfigurationUtils.encodeListValue(lastOpenedList, true));
 	}
 
-	private void schedulePersistOpenedNow() {
+	/**
+	 * Snapshot the open maps, then ignore later tab closes. Call before quit closes maps.
+	 */
+	public void freezeSession() {
 		if (SessionOpenMapsStore.getInstance().isFrozen()) {
+			return;
+		}
+		if (persistOpenedNowTimer != null) {
+			persistOpenedNowTimer.stop();
+			persistOpenedNowTimer = null;
+		}
+		if (!sessionWritesBlocked()) {
+			syncCurrentlyOpenedFromViews();
+			persistOpenedNowNow();
+		}
+		SessionOpenMapsStore.getInstance().freeze();
+	}
+
+	/** Quit was cancelled after {@link #freezeSession()}. */
+	public void unfreezeSession() {
+		SessionOpenMapsStore.getInstance().unfreeze();
+	}
+
+	private boolean sessionWritesBlocked() {
+		return SessionOpenMapsStore.getInstance().isFrozen() || restoringSessionMaps || sessionRestorePending;
+	}
+
+	private void schedulePersistOpenedNow() {
+		if (sessionWritesBlocked()) {
 			return;
 		}
 		if (persistOpenedNowTimer == null) {
 			persistOpenedNowTimer = new Timer(400, new java.awt.event.ActionListener() {
 				public void actionPerformed(final java.awt.event.ActionEvent e) {
 					((Timer) e.getSource()).stop();
-					if (SessionOpenMapsStore.getInstance().isFrozen()) {
+					if (sessionWritesBlocked()) {
 						return;
 					}
 					syncCurrentlyOpenedFromViews();
@@ -469,7 +563,11 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 	}
 
 	private void persistOpenedNowNow() {
-		if (SessionOpenMapsStore.getInstance().isFrozen()) {
+		if (sessionWritesBlocked()) {
+			if (!loggedSkippedSessionWrite) {
+				loggedSkippedSessionWrite = true;
+				LogUtils.info("Skipped session-open-maps write until startup restore finishes");
+			}
 			return;
 		}
 		final String encoded = ConfigurationUtils.encodeListValue(currenlyOpenedList, true);
@@ -675,6 +773,65 @@ public class LastOpenedList implements IMapViewChangeListener, IMapChangeListene
 
 	private boolean tryToChangeToMapView(final String restoreable) {
 		return Controller.getCurrentController().getMapViewManager().tryToChangeToMapView(mRestorableToMapName.get(restoreable));
+	}
+
+	/** True when two session entries point at the same mind map file. */
+	private static boolean sameSessionMap(final String left, final String right) {
+		if (left == null || right == null) {
+			return false;
+		}
+		if (left.equals(right) || left.equals(decodeRestoreable(right)) || decodeRestoreable(left).equals(decodeRestoreable(right))) {
+			return true;
+		}
+		final File leftFile = resolveMapFileStatic(decodeRestoreable(left));
+		final File rightFile = resolveMapFileStatic(decodeRestoreable(right));
+		if (leftFile == null || rightFile == null) {
+			return false;
+		}
+		try {
+			return leftFile.getCanonicalFile().equals(rightFile.getCanonicalFile());
+		}
+		catch (final Exception e) {
+			return leftFile.getAbsoluteFile().equals(rightFile.getAbsoluteFile());
+		}
+	}
+
+	/** After the other session maps open, return to the map that was focused last time. */
+	private void focusRestoredMap(final String restoreable) {
+		if (restoreable == null) {
+			return;
+		}
+		try {
+			if (tryToChangeToMapView(restoreable) || tryToChangeToMapView(decodeRestoreable(restoreable))) {
+				return;
+			}
+			final File wanted = resolveMapFile(restoreable);
+			if (wanted == null) {
+				return;
+			}
+			final File wantedCanonical = wanted.getCanonicalFile();
+			final java.util.List views = Controller.getCurrentController().getMapViewManager().getMapViewVector();
+			if (views == null) {
+				return;
+			}
+			for (int i = 0; i < views.size(); i++) {
+				final Object view = views.get(i);
+				if (!(view instanceof org.freeplane.view.swing.map.MapView)) {
+					continue;
+				}
+				final org.freeplane.features.map.MapModel model = ((org.freeplane.view.swing.map.MapView) view).getModel();
+				if (model == null || model.getFile() == null) {
+					continue;
+				}
+				if (wantedCanonical.equals(model.getFile().getCanonicalFile())) {
+					Controller.getCurrentController().getMapViewManager().changeToMapView((java.awt.Component) view);
+					return;
+				}
+			}
+		}
+		catch (final Exception e) {
+			LogUtils.warn("Could not restore the last focused map: " + e.getMessage());
+		}
 	}
 
 	private void updateList(final MapModel map, final String restoreString) {

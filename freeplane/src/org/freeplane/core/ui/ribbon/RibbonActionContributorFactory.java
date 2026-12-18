@@ -461,6 +461,10 @@ public class RibbonActionContributorFactory implements IRibbonContributorFactory
 			this.builder = Controller.getCurrentModeController().getUserInputListenerFactory().getRibbonBuilder();
 		}
 
+		public String getActionKey() {
+			return key;
+		}
+
 		public void actionPerformed(ActionEvent e) {
 			AFreeplaneAction action = Controller.getCurrentModeController().getAction(key);
 			

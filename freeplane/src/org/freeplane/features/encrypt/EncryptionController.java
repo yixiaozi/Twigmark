@@ -32,6 +32,7 @@ import org.freeplane.features.icon.UIIcon;
 import org.freeplane.features.icon.factory.IconStoreFactory;
 import org.freeplane.features.map.EncryptionModel;
 import org.freeplane.features.map.IMapSelection;
+import org.freeplane.features.map.MapController;
 import org.freeplane.features.map.NodeModel;
 import org.freeplane.features.mode.Controller;
 import org.freeplane.features.mode.ModeController;
@@ -117,7 +118,7 @@ public class EncryptionController implements IExtension {
 		        new SingleDesEncrypter(new StringBuilder(secret)))) {
 			return false;
 		}
-		node.setFolded(false);
+		revealBranch(node);
 		Controller.getCurrentModeController().getMapController().nodeRefresh(node);
 		return true;
 	}
@@ -225,7 +226,7 @@ public class EncryptionController implements IExtension {
 			}
 			else {
 				if (doPasswordCheckAndDecryptNode(encNode)) {
-					node.setFolded(false);
+					revealBranch(node);
 				}
 				else {
 					return;
@@ -278,6 +279,7 @@ public class EncryptionController implements IExtension {
 		while (true) {
 			final EnterPasswordDialog pwdDialog = new EnterPasswordDialog(Controller.getCurrentController().getViewController()
 			    .getFrame(), false);
+			pwdDialog.offerRememberPassword();
 			pwdDialog.setModal(true);
 			pwdDialog.setVisible(true);
 			if (pwdDialog.getResult() == EnterPasswordDialog.CANCEL) {
@@ -292,6 +294,9 @@ public class EncryptionController implements IExtension {
 				continue;
 			}
 			else {
+				if (pwdDialog.isRememberPassword()) {
+					EncryptionConfig.setPassword(password.toString());
+				}
 				return true;
 			}
 		}
@@ -334,13 +339,35 @@ public class EncryptionController implements IExtension {
 	private StringBuilder getUsersPassword() {
 		final EnterPasswordDialog pwdDialog = new EnterPasswordDialog(Controller.getCurrentController().getViewController().getFrame(),
 		    true);
+		pwdDialog.offerRememberPassword();
 		pwdDialog.setModal(true);
 		pwdDialog.show();
 		if (pwdDialog.getResult() == EnterPasswordDialog.CANCEL) {
 			return null;
 		}
 		final StringBuilder password = pwdDialog.getPassword();
+		if (pwdDialog.isRememberPassword()) {
+			EncryptionConfig.setPassword(password.toString());
+		}
 		return password;
+	}
+
+	/** Keep the parent chain and the child nodes open after unlocking. */
+	private static void revealBranch(final NodeModel node) {
+		final MapController maps = Controller.getCurrentModeController().getMapController();
+		NodeModel parent = node.getParentNode();
+		while (parent != null) {
+			maps.setFolded(parent, false);
+			parent = parent.getParentNode();
+		}
+		maps.setFolded(node, false);
+		final java.util.List children = node.getChildren();
+		if (children == null) {
+			return;
+		}
+		for (int i = 0; i < children.size(); i++) {
+			maps.setFolded((NodeModel) children.get(i), false);
+		}
 	}
 	
 }

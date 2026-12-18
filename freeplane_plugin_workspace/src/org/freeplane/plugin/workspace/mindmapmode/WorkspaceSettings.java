@@ -26,6 +26,7 @@ final class WorkspaceSettings implements IWorkspaceSettingsHandler {
 	public static final String WORKSPACE_MODEL_PROJECTS_SEPARATOR = ",";
 	public static final String WORKSPACE_SIDE_TAB_ORDER = MModeWorkspaceController.class.getPackage().getName().toLowerCase(Locale.ENGLISH)+".side.tab.order";
 	public static final String WORKSPACE_SIDE_TAB_HIDDEN = MModeWorkspaceController.class.getPackage().getName().toLowerCase(Locale.ENGLISH)+".side.tab.hidden";
+	public static final String WORKSPACE_SIDE_TAB_SELECTED = MModeWorkspaceController.class.getPackage().getName().toLowerCase(Locale.ENGLISH)+".side.tab.selected";
 	/** Default left dock width — wide enough for wrapped tab headers + content. */
 	public static final String DEFAULT_VIEW_WIDTH = "400";
 	
@@ -90,7 +91,8 @@ final class WorkspaceSettings implements IWorkspaceSettingsHandler {
 			if(!settingsFile.exists()) {
 				settingsFile.getParentFile().mkdirs();
 				settingsFile.createNewFile();
-			}		
+			}
+			org.freeplane.core.util.FileWriteUnlock.prepare(settingsFile);
 			os = new FileOutputStream(settingsFile);
 			properties.store(os, "user settings for the workspace");
 		}

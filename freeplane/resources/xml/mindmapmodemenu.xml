@@ -446,6 +446,8 @@
 			<menu_action action="DocumentationAction" />	
 			<menu_action action="OnlineReference" />	
 			<menu_action action="HotKeyInfoAction"/>
+			<menu_action action="TwigmarkManualAction"/>
+			<menu_action action="MindMapCompareAction"/>
 			<menu_action action="QuickCaptureAction" accelerator="control shift SPACE" />
 			<menu_action action="QuickCommandAction" accelerator="shift SPACE" />
 			<menu_action action="MapSwitcherAction" accelerator="alt SPACE" />

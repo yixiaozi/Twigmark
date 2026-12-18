@@ -38,6 +38,7 @@ import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import javax.swing.JPopupMenu;
 import javax.swing.JToggleButton;
 
@@ -62,6 +63,8 @@ public class TagGroupCascadeBar extends JPanel {
 	public static final String TAG_DND_PREFIX = "docear-tag:";
 	/** Synthetic root scope: every tag (used by relationship graph). */
 	public static final String ALL_SCOPE_ID = "all";
+	/** Synthetic root scope: tags whose group is pinned. */
+	public static final String PINNED_SCOPE_ID = "pinned";
 
 	private static final Color GROUP_SELECTED_BG = DocearUiTheme.ACCENT_WASH;
 	private static final Color GROUP_SELECTED_BORDER = DocearUiTheme.ACCENT;
@@ -86,6 +89,8 @@ public class TagGroupCascadeBar extends JPanel {
 	private final String propDirectOnly;
 	private final String propPathMemory;
 	private final boolean includeAllScope;
+	/** Map tabs: 「固定」 is a switch for pinned maps, not a group scope. */
+	private boolean pinnedMapsSwitch;
 	private final JPanel rowsPanel = new JPanel();
 	private Listener listener;
 	/** Optional handler that avoids nested-interface classloader issues for foreign plugins. */
@@ -119,21 +124,58 @@ public class TagGroupCascadeBar extends JPanel {
 		rowsPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, 2, 0));
 		add(rowsPanel, java.awt.BorderLayout.CENTER);
 		loadPathMemory();
-		final String defaultGroup = includeAllScope ? ALL_SCOPE_ID : TagGroupStore.UNGROUPED_ID;
-		activeGroupId = ResourceController.getResourceController().getProperty(propActiveGroup, defaultGroup);
-		directOnly = "true".equalsIgnoreCase(
-				ResourceController.getResourceController().getProperty(propDirectOnly, "false"));
-		if (!isValidActiveGroup(activeGroupId)) {
-			activeGroupId = defaultGroup;
-			directOnly = false;
-		}
+		restoreRememberedSelection();
 		// Seed per-parent memory from the restored selection so A→A2 works after upgrade / first run.
 		rememberSelectionAlongPath(activeGroupId, directOnly);
+		if (!org.freeplane.view.swing.map.MapViewController.isClosingAllMaps()) {
+			groupStore.setRememberedSelection(activeGroupId, directOnly, encodePathMemory());
+		}
+		this.groupStore.addChangeListener(new Runnable() {
+			public void run() {
+				if (SwingUtilities.isEventDispatchThread()) {
+					applyExternalReload();
+				}
+				else {
+					SwingUtilities.invokeLater(new Runnable() {
+						public void run() {
+							applyExternalReload();
+						}
+					});
+				}
+			}
+		});
+	}
+
+	private void applyExternalReload() {
+		loadPathMemory();
+		restoreRememberedSelection();
+		rebuild();
+		if (listener != null) {
+			listener.selectionChanged();
+		}
+		if (selectionChangedAction != null) {
+			selectionChangedAction.run();
+		}
 	}
 
 	/** @deprecated use {@link #TagGroupCascadeBar(TagGroupStore, String, String)} */
 	public TagGroupCascadeBar(final String propActiveGroup, final String propDirectOnly) {
 		this(TagGroupStore.getInstance(), propActiveGroup, propDirectOnly);
+	}
+
+	public void setPinnedMapsSwitch(final boolean enabled) {
+		pinnedMapsSwitch = enabled;
+		if (enabled && PINNED_SCOPE_ID.equals(activeGroupId)) {
+			activeGroupId = includeAllScope ? ALL_SCOPE_ID : TagGroupStore.UNGROUPED_ID;
+			directOnly = false;
+			if (!org.freeplane.view.swing.map.MapViewController.isClosingAllMaps()) {
+				groupStore.setRememberedSelection(activeGroupId, directOnly, encodePathMemory());
+			}
+		}
+	}
+
+	public boolean isShowPinnedMaps() {
+		return !pinnedMapsSwitch || groupStore.isShowPinnedMaps();
 	}
 
 	public boolean isAllScope() {
@@ -160,6 +202,19 @@ public class TagGroupCascadeBar extends JPanel {
 
 	public String getActiveGroupId() {
 		return activeGroupId;
+	}
+
+	/** Apply the group id saved in preferences after a sync. Unknown ids fall back to the default. */
+	public void reloadRememberedSelection() {
+		loadPathMemory();
+		restoreRememberedSelection();
+		rebuild();
+		if (listener != null) {
+			listener.selectionChanged();
+		}
+		if (selectionChangedAction != null) {
+			selectionChangedAction.run();
+		}
 	}
 
 	public boolean isDirectOnly() {
@@ -199,6 +254,9 @@ public class TagGroupCascadeBar extends JPanel {
 	public boolean tagMatchesActiveScope(final String tag) {
 		if (isAllScope()) {
 			return true;
+		}
+		if (PINNED_SCOPE_ID.equals(activeGroupId)) {
+			return pinnedMapsSwitch || groupStore.isInPinnedScope(tag);
 		}
 		final String tagGroupId = groupStore.getTagGroupId(tag);
 		if (directOnly) {
@@ -270,9 +328,12 @@ public class TagGroupCascadeBar extends JPanel {
 				}
 			}
 		}
-		else if (includeAllScope) {
-			final boolean exact = isAllScope() && !directOnly;
-			row.add(createAllScopeButton(exact));
+		else {
+			row.add(createPinnedScopeButton());
+			if (includeAllScope) {
+				final boolean exact = isAllScope() && !directOnly;
+				row.add(createAllScopeButton(exact));
+			}
 		}
 		for (final Iterator it = groupIdsOnRow.iterator(); it.hasNext();) {
 			final String groupId = (String) it.next();
@@ -290,6 +351,53 @@ public class TagGroupCascadeBar extends JPanel {
 		}
 		row.add(createAddGroupButton(parentIdForAdd));
 		rowsPanel.add(row);
+	}
+
+	private JToggleButton createPinnedScopeButton() {
+		final int tagCount = countPinnedTags();
+		if (pinnedMapsSwitch) {
+			final boolean on = groupStore.isShowPinnedMaps();
+			final String label = TextUtils.getText("workspace.nodepins.group.pinned") + " " + tagCount;
+			final JToggleButton tab = createStyledToggle(label, on, false);
+			tab.setToolTipText(TextUtils.getText("workspace.maptabs.pinned.switch.tip"));
+			tab.addActionListener(new ActionListener() {
+				public void actionPerformed(final ActionEvent e) {
+					groupStore.setShowPinnedMaps(!on);
+					rebuild();
+					fireSelectionChanged();
+				}
+			});
+			return tab;
+		}
+		final boolean exact = PINNED_SCOPE_ID.equals(activeGroupId);
+		final String label = TextUtils.getText("workspace.nodepins.group.pinned") + " " + tagCount;
+		final JToggleButton tab = createStyledToggle(label, exact, false);
+		tab.setToolTipText(TextUtils.getText("workspace.nodepins.group.pinned.tip"));
+		if (tagCount <= 0 && !exact) {
+			tab.setEnabled(false);
+		}
+		tab.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				if (tagCount <= 0 && !exact) {
+					tab.setSelected(false);
+					return;
+				}
+				selectGroup(PINNED_SCOPE_ID, false);
+			}
+		});
+		return tab;
+	}
+
+	private int countPinnedTags() {
+		int count = 0;
+		final Set available = resolveAvailableTags();
+		for (final Iterator it = available.iterator(); it.hasNext();) {
+			final String tag = (String) it.next();
+			if (pinnedMapsSwitch ? groupStore.isMapPinned(tag) : groupStore.isInPinnedScope(tag)) {
+				count++;
+			}
+		}
+		return count;
 	}
 
 	private JToggleButton createAllScopeButton(final boolean exactSelected) {
@@ -496,6 +604,26 @@ public class TagGroupCascadeBar extends JPanel {
 		}
 		ResourceController.getResourceController().setProperty(propActiveGroup, activeGroupId);
 		ResourceController.getResourceController().setProperty(propDirectOnly, directOnly ? "true" : "false");
+		groupStore.setRememberedSelection(activeGroupId, directOnly, encodePathMemory());
+	}
+
+	/** Prefer the group saved in the synced group file; fall back to this computer's preferences. */
+	private void restoreRememberedSelection() {
+		final String defaultGroup = includeAllScope ? ALL_SCOPE_ID : TagGroupStore.UNGROUPED_ID;
+		final String stored = groupStore.getRememberedGroup();
+		if (stored != null && stored.length() > 0) {
+			activeGroupId = stored;
+			directOnly = groupStore.isRememberedDirect();
+		}
+		else {
+			activeGroupId = ResourceController.getResourceController().getProperty(propActiveGroup, defaultGroup);
+			directOnly = "true".equalsIgnoreCase(
+					ResourceController.getResourceController().getProperty(propDirectOnly, "false"));
+		}
+		if (!isValidActiveGroup(activeGroupId)) {
+			activeGroupId = defaultGroup;
+			directOnly = false;
+		}
 	}
 
 	/**
@@ -568,6 +696,7 @@ public class TagGroupCascadeBar extends JPanel {
 
 	private void rememberSelectionAlongPath(final String selectedId, final boolean selectedDirect) {
 		if (selectedId == null || ALL_SCOPE_ID.equals(selectedId)) {
+			persistPathMemory();
 			return;
 		}
 		final String encoded = selectedDirect ? selectedId + "!" : selectedId;
@@ -584,7 +713,10 @@ public class TagGroupCascadeBar extends JPanel {
 
 	private void loadPathMemory() {
 		pathMemory.clear();
-		final String raw = ResourceController.getResourceController().getProperty(propPathMemory, "");
+		String raw = groupStore.getRememberedMemory();
+		if (raw == null || raw.length() == 0) {
+			raw = ResourceController.getResourceController().getProperty(propPathMemory, "");
+		}
 		if (raw == null || raw.length() == 0) {
 			return;
 		}
@@ -610,6 +742,12 @@ public class TagGroupCascadeBar extends JPanel {
 		if (org.freeplane.view.swing.map.MapViewController.isClosingAllMaps()) {
 			return;
 		}
+		final String encoded = encodePathMemory();
+		ResourceController.getResourceController().setProperty(propPathMemory, encoded);
+		groupStore.setRememberedSelection(activeGroupId, directOnly, encoded);
+	}
+
+	private String encodePathMemory() {
 		final StringBuffer sb = new StringBuffer();
 		for (final Iterator it = pathMemory.entrySet().iterator(); it.hasNext();) {
 			final Map.Entry entry = (Map.Entry) it.next();
@@ -623,7 +761,7 @@ public class TagGroupCascadeBar extends JPanel {
 			}
 			sb.append(parentId).append('>').append(value);
 		}
-		ResourceController.getResourceController().setProperty(propPathMemory, sb.toString());
+		return sb.toString();
 	}
 
 	private boolean isValidActiveGroup(final String groupId) {
@@ -632,6 +770,9 @@ public class TagGroupCascadeBar extends JPanel {
 		}
 		if (ALL_SCOPE_ID.equals(groupId)) {
 			return includeAllScope;
+		}
+		if (PINNED_SCOPE_ID.equals(groupId)) {
+			return !pinnedMapsSwitch;
 		}
 		return groupStore.getGroupIds().contains(groupId);
 	}
@@ -673,6 +814,18 @@ public class TagGroupCascadeBar extends JPanel {
 	private void showGroupPopup(final MouseEvent e, final String groupId, final JComponent source) {
 		final JPopupMenu popup = new JPopupMenu();
 		if (!groupStore.isUngrouped(groupId)) {
+			final boolean pinned = groupStore.isPinned(groupId);
+			final JMenuItem pinItem = new JMenuItem(TextUtils.getText(pinned
+					? "workspace.nodepins.group.unpin" : "workspace.nodepins.group.pin"));
+			pinItem.addActionListener(new ActionListener() {
+				public void actionPerformed(final ActionEvent event) {
+					if (groupStore.setPinned(groupId, !pinned)) {
+						rebuild();
+						fireSelectionChanged();
+					}
+				}
+			});
+			popup.add(pinItem);
 			final JMenuItem addChildItem = new JMenuItem(TextUtils.getText("workspace.nodepins.group.add.child"));
 			addChildItem.addActionListener(new ActionListener() {
 				public void actionPerformed(final ActionEvent event) {
@@ -767,7 +920,7 @@ public class TagGroupCascadeBar extends JPanel {
 
 	private List getActiveGroupPath() {
 		final List reverse = new ArrayList();
-		if (isAllScope()) {
+		if (isAllScope() || PINNED_SCOPE_ID.equals(activeGroupId)) {
 			return reverse;
 		}
 		String current = activeGroupId;
