@@ -1,14 +1,24 @@
 package org.freeplane.features.help;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.io.StringWriter;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import org.freeplane.core.util.MindMapDataRootResolver;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -84,7 +94,7 @@ public final class MindMapThreeWayMerge {
 				decided.put(id, LOCAL);
 			}
 			else {
-				result.conflicts.add(new Conflict(id, textOf(l), textOf(r), l != null && r != null));
+				result.conflicts.add(new Conflict(id, textOf(l), textOf(r), l != null && r != null, differenceOf(l, r)));
 				decided.put(id, LOCAL);
 			}
 		}
@@ -102,8 +112,168 @@ public final class MindMapThreeWayMerge {
 		if (left == null || right == null) {
 			return left == right;
 		}
-		return left.parentId.equals(right.parentId) && left.signature.equals(right.signature)
-		        && left.childIds.equals(right.childIds);
+		// Child nodes are merged by id. A parent whose own content matches is not a
+		// conflict just because the two sides added or removed different children.
+		return left.parentId.equals(right.parentId) && left.signature.equals(right.signature);
+	}
+
+	private static String differenceOf(final Snap local, final Snap remote) {
+		if (local == null || remote == null) {
+			return "一边没有这个节点";
+		}
+		if (!local.parentId.equals(remote.parentId)) {
+			return "所在位置不同";
+		}
+		if (!local.text.equals(remote.text)) {
+			return "文字不同";
+		}
+		if (!local.signature.equals(remote.signature)) {
+			return "备注、图标或属性不同";
+		}
+		return "内容不同";
+	}
+
+	/**
+	 * The user already wrote a merge for this local file and this server copy.
+	 * Ask again only after either side changes.
+	 */
+	public static synchronized boolean alreadyResolved(final File localFile, final File remoteFile) {
+		if (localFile == null || remoteFile == null || !localFile.isFile() || !remoteFile.isFile()) {
+			return false;
+		}
+		final String[] saved = readResolved(localFile);
+		if (saved == null) {
+			return false;
+		}
+		try {
+			return saved[0].equals(sha256(remoteFile)) && saved[1].equals(sha256(localFile));
+		}
+		catch (Exception ex) {
+			return false;
+		}
+	}
+
+	public static synchronized void markResolved(final File localFile, final File remoteFile) {
+		if (localFile == null || remoteFile == null || !localFile.isFile() || !remoteFile.isFile()) {
+			return;
+		}
+		try {
+			final Map all = readAllResolved();
+			all.put(localFile.getAbsolutePath(), sha256(remoteFile) + "\t" + sha256(localFile));
+			writeAllResolved(all);
+		}
+		catch (Exception ignored) {
+		}
+	}
+
+	private static String[] readResolved(final File localFile) {
+		final Object value = readAllResolved().get(localFile.getAbsolutePath());
+		if (value == null) {
+			return null;
+		}
+		final String text = String.valueOf(value);
+		final int tab = text.indexOf('\t');
+		if (tab <= 0 || tab == text.length() - 1) {
+			return null;
+		}
+		return new String[] { text.substring(0, tab), text.substring(tab + 1) };
+	}
+
+	private static Map readAllResolved() {
+		final Map all = new LinkedHashMap();
+		final File store = resolvedFile();
+		if (store == null || !store.isFile()) {
+			return all;
+		}
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line;
+			while ((line = reader.readLine()) != null) {
+				final int first = line.indexOf('\t');
+				if (first <= 0) {
+					continue;
+				}
+				final int second = line.indexOf('\t', first + 1);
+				if (second <= first) {
+					continue;
+				}
+				all.put(line.substring(0, first), line.substring(first + 1));
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return all;
+	}
+
+	private static void writeAllResolved(final Map all) throws Exception {
+		final File store = resolvedFile();
+		if (store == null) {
+			return;
+		}
+		final File parent = store.getParentFile();
+		if (parent != null && !parent.exists()) {
+			parent.mkdirs();
+		}
+		BufferedWriter writer = null;
+		try {
+			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
+			final Iterator it = all.entrySet().iterator();
+			while (it.hasNext()) {
+				final Map.Entry entry = (Map.Entry) it.next();
+				writer.write(String.valueOf(entry.getKey()));
+				writer.write('\t');
+				writer.write(String.valueOf(entry.getValue()));
+				writer.newLine();
+			}
+		}
+		finally {
+			if (writer != null) {
+				writer.close();
+			}
+		}
+	}
+
+	private static File resolvedFile() {
+		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
+		if (dir == null) {
+			return null;
+		}
+		return new File(dir, "twigmark-merge-resolved.txt");
+	}
+
+	private static String sha256(final File file) throws Exception {
+		final MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		final FileInputStream in = new FileInputStream(file);
+		try {
+			final byte[] buf = new byte[65536];
+			int n;
+			while ((n = in.read(buf)) >= 0) {
+				digest.update(buf, 0, n);
+			}
+		}
+		finally {
+			in.close();
+		}
+		final byte[] hash = digest.digest();
+		final StringBuilder hex = new StringBuilder();
+		for (int i = 0; i < hash.length; i++) {
+			final String part = Integer.toHexString(hash[i] & 0xff);
+			if (part.length() == 1) {
+				hex.append('0');
+			}
+			hex.append(part);
+		}
+		return hex.toString();
 	}
 
 	private static String textOf(final Snap snap) {
@@ -343,12 +513,15 @@ public final class MindMapThreeWayMerge {
 		public final String localText;
 		public final String remoteText;
 		public final boolean bothPresent;
+		public final String detail;
 
-		Conflict(final String nodeId, final String localText, final String remoteText, final boolean bothPresent) {
+		Conflict(final String nodeId, final String localText, final String remoteText, final boolean bothPresent,
+		        final String detail) {
 			this.nodeId = nodeId;
 			this.localText = localText;
 			this.remoteText = remoteText;
 			this.bothPresent = bothPresent;
+			this.detail = detail == null ? "" : detail;
 		}
 	}
 

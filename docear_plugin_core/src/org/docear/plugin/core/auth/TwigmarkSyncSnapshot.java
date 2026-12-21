@@ -293,11 +293,104 @@ public final class TwigmarkSyncSnapshot {
 		}
 	}
 
+	/**
+	 * Remember the server blob of every path at the commit this computer last synced.
+	 * Merge uses these hashes when an older server tree is incomplete.
+	 */
+	public static synchronized void rememberBase(final String commitId, final Map pathToHash) {
+		final File store = baseFile();
+		if (store == null || pathToHash == null) {
+			return;
+		}
+		final File parent = store.getParentFile();
+		if (parent != null && !parent.exists()) {
+			parent.mkdirs();
+		}
+		BufferedWriter writer = null;
+		try {
+			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
+			writer.write("#commit\t");
+			writer.write(commitId == null ? "" : commitId);
+			writer.newLine();
+			final Iterator it = pathToHash.entrySet().iterator();
+			while (it.hasNext()) {
+				final Map.Entry entry = (Map.Entry) it.next();
+				if (entry.getKey() == null || entry.getValue() == null) {
+					continue;
+				}
+				writer.write(String.valueOf(entry.getKey()).replace('\t', ' '));
+				writer.write('\t');
+				writer.write(String.valueOf(entry.getValue()));
+				writer.newLine();
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (writer != null) {
+				try {
+					writer.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+	}
+
+	/** Blob hash saved for {@code path} when {@code commitId} was the last synced commit. */
+	public static synchronized String baseHash(final String commitId, final String path) {
+		if (commitId == null || commitId.length() == 0 || path == null) {
+			return null;
+		}
+		final File store = baseFile();
+		if (store == null || !store.isFile()) {
+			return null;
+		}
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line = reader.readLine();
+			if (line == null || !line.startsWith("#commit\t") || !commitId.equals(line.substring("#commit\t".length()).trim())) {
+				return null;
+			}
+			while ((line = reader.readLine()) != null) {
+				final int tab = line.indexOf('\t');
+				if (tab <= 0) {
+					continue;
+				}
+				if (path.equals(line.substring(0, tab))) {
+					final String hash = line.substring(tab + 1).trim();
+					return hash.length() == 0 ? null : hash;
+				}
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return null;
+	}
+
 	private static File storeFile() {
 		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
 		if (dir == null) {
 			return null;
 		}
 		return new File(dir, "twigmark-sync-snapshot.txt");
+	}
+
+	private static File baseFile() {
+		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
+		if (dir == null) {
+			return null;
+		}
+		return new File(dir, "twigmark-sync-base.txt");
 	}
 }

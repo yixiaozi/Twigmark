@@ -333,91 +333,13 @@ def create_commit(
 
 
 def prune_file_versions(conn: sqlite3.Connection, user_id: str, now: int) -> list[str]:
-    """Drop historical file copies beyond 10 versions or older than 6 months.
+    """Drop blob bytes that no commit tree still references.
 
-    The current HEAD tree is kept intact. A version is one distinct blob for a
-    path. Returns blob hashes that are no longer referenced and can be unlinked
-    after the surrounding transaction commits.
+    Commit trees stay complete. A client uses the commit it last synced as the
+    three-way merge base, so an old tree must still list every path. Returns
+    blob hashes that are no longer referenced and can be unlinked after the
+    surrounding transaction commits.
     """
-    head = conn.execute(
-        "SELECT commit_id FROM sync_heads WHERE user_id = ?", (user_id,)
-    ).fetchone()
-    head_id = head["commit_id"] if head else None
-    rows = conn.execute(
-        "SELECT e.commit_id AS commit_id, e.path AS path, e.blob_hash AS blob_hash, "
-        "c.created_at AS created_at "
-        "FROM sync_tree_entries e "
-        "JOIN sync_commits c ON c.id = e.commit_id "
-        "WHERE c.user_id = ?",
-        (user_id,),
-    ).fetchall()
-    newest: dict[tuple[str, str], tuple[int, str]] = {}
-    head_hash: dict[str, str] = {}
-    for row in rows:
-        key = (row["path"], row["blob_hash"])
-        prev = newest.get(key)
-        if prev is None or int(row["created_at"]) >= prev[0]:
-            newest[key] = (int(row["created_at"]), row["commit_id"])
-        if head_id is not None and row["commit_id"] == head_id:
-            head_hash[row["path"]] = row["blob_hash"]
-
-    by_path: dict[str, list[tuple[int, str, str]]] = {}
-    for (path, blob), (created_at, commit_id) in newest.items():
-        by_path.setdefault(path, []).append((created_at, blob, commit_id))
-
-    keep: set[tuple[str, str]] = set()
-    if head_id is not None:
-        for row in rows:
-            if row["commit_id"] == head_id:
-                keep.add((row["commit_id"], row["path"]))
-
-    for path, versions in by_path.items():
-        versions.sort(key=lambda item: item[0], reverse=True)
-        current = head_hash.get(path)
-        kept = 0
-        for created_at, blob, commit_id in versions:
-            is_current = current is not None and blob == current
-            if is_current:
-                kept += 1
-                continue
-            if kept >= KEEP_FILE_VERSIONS:
-                break
-            if now - created_at > FILE_VERSION_MAX_AGE_SECONDS:
-                continue
-            keep.add((commit_id, path))
-            kept += 1
-
-    conn.execute(
-        "CREATE TEMP TABLE IF NOT EXISTS keep_tree ("
-        "commit_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (commit_id, path))"
-    )
-    conn.execute("DELETE FROM keep_tree")
-    if keep:
-        conn.executemany(
-            "INSERT INTO keep_tree(commit_id, path) VALUES (?, ?)", list(keep)
-        )
-    conn.execute(
-        "DELETE FROM sync_tree_entries WHERE commit_id IN ("
-        "SELECT id FROM sync_commits WHERE user_id = ?"
-        ") AND NOT EXISTS ("
-        "SELECT 1 FROM keep_tree k "
-        "WHERE k.commit_id = sync_tree_entries.commit_id AND k.path = sync_tree_entries.path"
-        ")",
-        (user_id,),
-    )
-    conn.execute(
-        "UPDATE sync_commits SET entry_count = ("
-        "SELECT COUNT(*) FROM sync_tree_entries e WHERE e.commit_id = sync_commits.id"
-        ") WHERE user_id = ?",
-        (user_id,),
-    )
-    if head_id is None:
-        conn.execute("DELETE FROM sync_commits WHERE user_id = ? AND entry_count = 0", (user_id,))
-    else:
-        conn.execute(
-            "DELETE FROM sync_commits WHERE user_id = ? AND entry_count = 0 AND id <> ?",
-            (user_id, head_id),
-        )
     orphan_rows = conn.execute(
         "SELECT hash FROM sync_blobs WHERE user_id = ? AND hash NOT IN ("
         "SELECT e.blob_hash FROM sync_tree_entries e "

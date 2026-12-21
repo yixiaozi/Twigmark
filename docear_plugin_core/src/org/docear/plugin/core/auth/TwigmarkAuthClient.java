@@ -256,6 +256,7 @@ public final class TwigmarkAuthClient {
 		}
 		catch (NumberFormatException ignore) {
 		}
+		rememberBaseFromFiles(commitId, localRoot, files);
 		return new SyncResult(commitId, entryCount, uploaded, 0, skipped);
 	}
 
@@ -346,6 +347,7 @@ public final class TwigmarkAuthClient {
 				file.delete();
 			}
 		}
+		rememberBaseFromTree(commitId, remoteEntries);
 		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded);
 	}
 
@@ -532,7 +534,7 @@ public final class TwigmarkAuthClient {
 				if (baseHashes == null) {
 					baseHashes = baseCommit.length() == 0 ? new HashMap() : loadCommittedIndex(baseCommit);
 				}
-				final int merged = tryMergeMap(target, entry, baseHashes);
+				final int merged = tryMergeMap(target, entry, baseCommit, baseHashes);
 				if (merged > 0) {
 					downloaded++;
 					report(progress, "download", downloaded, remoteEntries.size(), entry.path);
@@ -552,6 +554,7 @@ public final class TwigmarkAuthClient {
 			SharedConfigSync.apply(localRoot);
 		}
 		TwigmarkSyncSnapshot.applyMerge(localRoot, commitId, updated);
+		rememberBaseFromTree(commitId, remoteEntries);
 		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded, 0, kept);
 	}
 
@@ -560,7 +563,7 @@ public final class TwigmarkAuthClient {
 	 * A clean merge is written back. Nodes changed on both sides stay local until the user chooses.
 	 * The merged file is not marked as already synced, so it still shows as uncommitted.
 	 */
-	private int tryMergeMap(final File target, final TreeEntry entry, final Map baseHashes) {
+	private int tryMergeMap(final File target, final TreeEntry entry, final String baseCommit, final Map baseHashes) {
 		File baseFile = null;
 		File remoteFile = null;
 		try {
@@ -568,12 +571,22 @@ public final class TwigmarkAuthClient {
 			remoteFile = File.createTempFile("twigmark-remote-", ".mm");
 			remoteFile.deleteOnExit();
 			saveBlob(entry.blobHash, remoteFile);
-			final Object baseHash = baseHashes.get(entry.path);
-			if (baseHash != null && String.valueOf(baseHash).length() > 0) {
-				baseFile = File.createTempFile("twigmark-base-", ".mm");
-				baseFile.deleteOnExit();
-				saveBlob(String.valueOf(baseHash), baseFile);
+			if (MindMapThreeWayMerge.alreadyResolved(target, remoteFile)) {
+				return 0;
 			}
+			String baseHash = TwigmarkSyncSnapshot.baseHash(baseCommit, entry.path);
+			if (baseHash == null || baseHash.length() == 0) {
+				final Object stored = baseHashes.get(entry.path);
+				baseHash = stored == null ? "" : String.valueOf(stored);
+			}
+			if (baseHash.length() == 0) {
+				// No ancestor means every differing node would look like a conflict.
+				// Keep the local map until a real base is available.
+				return 0;
+			}
+			baseFile = File.createTempFile("twigmark-base-", ".mm");
+			baseFile.deleteOnExit();
+			saveBlob(baseHash, baseFile);
 			final MindMapThreeWayMerge.Result result = MindMapThreeWayMerge.merge(baseFile, target, remoteFile, null);
 			if (!result.conflicts.isEmpty()) {
 				MindMapThreeWayMerge.rememberPending(new MindMapThreeWayMerge.PendingMerge(entry.path, target, baseFile,
@@ -585,11 +598,44 @@ public final class TwigmarkAuthClient {
 			}
 			SyncFileRestore.backup(target);
 			SyncFileRestore.replace(target, result.xml.getBytes("UTF-8"));
+			MindMapThreeWayMerge.markResolved(target, remoteFile);
 			return 1;
 		}
 		catch (Exception ex) {
 			return -1;
 		}
+	}
+
+	private void rememberBaseFromTree(final String commitId, final List remoteEntries) {
+		final Map hashes = new HashMap();
+		if (remoteEntries != null) {
+			for (int i = 0; i < remoteEntries.size(); i++) {
+				final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
+				if (entry != null && entry.path != null && entry.blobHash != null) {
+					hashes.put(entry.path, entry.blobHash);
+				}
+			}
+		}
+		TwigmarkSyncSnapshot.rememberBase(commitId, hashes);
+	}
+
+	private void rememberBaseFromFiles(final String commitId, final File localRoot, final List files) {
+		final Map hashes = new HashMap();
+		if (localRoot != null && files != null) {
+			for (int i = 0; i < files.size(); i++) {
+				final File file = (File) files.get(i);
+				if (file == null || !file.isFile()) {
+					continue;
+				}
+				try {
+					final String rel = sanitizeRelativePath(relativePath(localRoot, file));
+					hashes.put(rel, sha256File(file));
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		TwigmarkSyncSnapshot.rememberBase(commitId, hashes);
 	}
 
 	private void writeDownloaded(final File target, final String blobHash) throws IOException {

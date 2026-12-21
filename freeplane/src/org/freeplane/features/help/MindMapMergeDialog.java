@@ -9,6 +9,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import java.awt.Component;
+
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
@@ -18,6 +20,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.SwingUtilities;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
 /** Lets the user settle nodes that both the local map and the server changed. */
@@ -26,7 +29,7 @@ public final class MindMapMergeDialog extends JDialog {
 	private static MindMapMergeDialog openDialog;
 
 	private final MindMapThreeWayMerge.PendingMerge pending;
-	private final DefaultTableModel model = new DefaultTableModel(new Object[] { "节点", "本地", "服务器", "采用" }, 0) {
+	private final DefaultTableModel model = new DefaultTableModel(new Object[] { "节点", "本地", "服务器", "差异", "采用" }, 0) {
 		private static final long serialVersionUID = 1L;
 
 		public boolean isCellEditable(final int row, final int column) {
@@ -42,10 +45,23 @@ public final class MindMapMergeDialog extends JDialog {
 		for (int i = 0; i < pending.conflicts.size(); i++) {
 			final MindMapThreeWayMerge.Conflict conflict = (MindMapThreeWayMerge.Conflict) pending.conflicts.get(i);
 			choices.put(conflict.nodeId, MindMapThreeWayMerge.LOCAL);
-			model.addRow(new Object[] { conflict.nodeId, conflict.localText, conflict.remoteText, "本地" });
+			model.addRow(new Object[] { conflict.nodeId, conflict.localText, conflict.remoteText, conflict.detail, "本地" });
 		}
 		table.setRowHeight(24);
-		final JLabel hint = new JLabel("这些节点两边都改过。先选采用哪一边，再写入。写入前会备份当前文件。");
+		table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+			private static final long serialVersionUID = 1L;
+
+			public Component getTableCellRendererComponent(final JTable owner, final Object value, final boolean selected,
+			        final boolean focused, final int row, final int column) {
+				final Component cell = super.getTableCellRendererComponent(owner, value, selected, focused, row, column);
+				final String text = value == null ? "" : String.valueOf(value);
+				setToolTipText(text.length() == 0 ? null : text);
+				return cell;
+			}
+		});
+		table.getColumnModel().getColumn(1).setPreferredWidth(260);
+		table.getColumnModel().getColumn(2).setPreferredWidth(260);
+		final JLabel hint = new JLabel("这些节点两边都改过，而且改得不一样。文字被截断时，把鼠标放上去可看全文。写入前会备份当前文件。");
 		hint.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
 		final JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
 		buttons.add(choiceButton("用本地", MindMapThreeWayMerge.LOCAL, "本地"));
@@ -61,7 +77,7 @@ public final class MindMapMergeDialog extends JDialog {
 		getContentPane().add(hint, BorderLayout.NORTH);
 		getContentPane().add(new JScrollPane(table), BorderLayout.CENTER);
 		getContentPane().add(buttons, BorderLayout.SOUTH);
-		setSize(860, 420);
+		setSize(980, 460);
 		setLocationRelativeTo(owner);
 	}
 
@@ -82,6 +98,9 @@ public final class MindMapMergeDialog extends JDialog {
 			return;
 		}
 		if (openDialog != null && openDialog.isDisplayable()) {
+			for (int i = index; i < items.size(); i++) {
+				MindMapThreeWayMerge.rememberPending((MindMapThreeWayMerge.PendingMerge) items.get(i));
+			}
 			openDialog.toFront();
 			return;
 		}
@@ -110,7 +129,7 @@ public final class MindMapMergeDialog extends JDialog {
 					return;
 				}
 				choices.put(conflict.nodeId, choice);
-				model.setValueAt(shown, row, 3);
+				model.setValueAt(shown, row, 4);
 			}
 		});
 		return button;
@@ -125,6 +144,7 @@ public final class MindMapMergeDialog extends JDialog {
 			}
 			SyncFileRestore.backup(pending.localFile);
 			SyncFileRestore.replace(pending.localFile, result.xml.getBytes(Charset.forName("UTF-8")));
+			MindMapThreeWayMerge.markResolved(pending.localFile, pending.remoteFile);
 			dispose();
 		}
 		catch (Exception ex) {
