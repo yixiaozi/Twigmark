@@ -43,7 +43,8 @@ final class McpMapWriteSession {
 	static McpMapWriteSession open(final String filePath) throws Exception {
 		if (filePath == null || filePath.trim().length() == 0) {
 			final MapModel current = Controller.getCurrentController().getMap();
-			if (current == null || current.getFile() == null) {
+			if (current == null || current.getFile() == null
+					|| !org.freeplane.core.util.MindMapDataRootResolver.isInsideBoundLibrary(current.getFile())) {
 				throw new IllegalArgumentException(
 						"No mind map is open. Provide filePath to write to a specific .mm file.");
 			}

@@ -92,7 +92,8 @@ public final class McpMindMapService {
 		return (String) EdtRunner.run(new Task() {
 			public Object run() {
 				final MapModel map = Controller.getCurrentController().getMap();
-				if (map == null) {
+				if (map == null || (map.getFile() != null
+						&& !MindMapDataRootResolver.isInsideBoundLibrary(map.getFile()))) {
 					return "{\"message\":\"No mind map is open.\"}";
 				}
 				return serializeMap(map, includeFolded).toJson();

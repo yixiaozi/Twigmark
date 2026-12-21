@@ -192,10 +192,20 @@ public final class McpGitService {
 	private static File resolveRepo(final String repoPath) {
 		if (repoPath != null && repoPath.trim().length() > 0) {
 			final File configured = new File(repoPath.trim());
+			if (!org.freeplane.core.util.MindMapDataRootResolver.isInsideBoundLibrary(configured)) {
+				throw new IllegalArgumentException("Git repository is outside the account library");
+			}
 			if (isGitRepo(configured)) {
 				return configured.getAbsoluteFile();
 			}
 			throw new IllegalArgumentException("Not a git repository: " + configured.getAbsolutePath());
+		}
+		if (org.freeplane.core.util.MindMapDataRootResolver.isLibraryBound()) {
+			final File bound = org.freeplane.core.util.MindMapDataRootResolver.getWorkingDirectory();
+			if (isGitRepo(bound)) {
+				return bound.getAbsoluteFile();
+			}
+			throw new IllegalStateException("This account library is not a git repository");
 		}
 		final String prop = System.getProperty("git.repo.path", "");
 		if (prop.trim().length() > 0 && isGitRepo(new File(prop.trim()))) {

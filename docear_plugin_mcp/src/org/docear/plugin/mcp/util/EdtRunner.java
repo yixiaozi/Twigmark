@@ -1,5 +1,6 @@
 package org.docear.plugin.mcp.util;
 
+import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -8,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.swing.SwingUtilities;
 
 import org.freeplane.core.util.LogUtils;
+import org.freeplane.core.util.MindMapDataRootResolver;
 
 public final class EdtRunner {
 
@@ -30,19 +32,28 @@ public final class EdtRunner {
 		if (SwingUtilities.isEventDispatchThread()) {
 			return task.run();
 		}
+		final File boundWorking = MindMapDataRootResolver.boundWorkingDirectory();
+		final File boundConfig = MindMapDataRootResolver.boundConfigDirectory();
 		final Object[] result = new Object[1];
 		final Exception[] error = new Exception[1];
 		final CountDownLatch done = new CountDownLatch(1);
 		final long submittedAt = System.currentTimeMillis();
 		SwingUtilities.invokeLater(new Runnable() {
 			public void run() {
+				final boolean adopt = boundWorking != null && boundConfig != null;
 				try {
+					if (adopt) {
+						MindMapDataRootResolver.bindLibrary(boundWorking, boundConfig);
+					}
 					result[0] = task.run();
 				}
 				catch (Exception e) {
 					error[0] = e;
 				}
 				finally {
+					if (adopt) {
+						MindMapDataRootResolver.unbindLibrary();
+					}
 					done.countDown();
 				}
 			}

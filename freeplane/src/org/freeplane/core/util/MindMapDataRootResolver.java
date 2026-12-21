@@ -262,6 +262,33 @@ public final class MindMapDataRootResolver {
 		return LIBRARY_WORKING.get() != null;
 	}
 
+	public static File boundWorkingDirectory() {
+		return (File) LIBRARY_WORKING.get();
+	}
+
+	public static File boundConfigDirectory() {
+		return (File) LIBRARY_CONFIG.get();
+	}
+
+	/** True when no account library is bound, or {@code file} is inside the bound library. */
+	public static boolean isInsideBoundLibrary(final File file) {
+		final File bound = (File) LIBRARY_WORKING.get();
+		if (bound == null) {
+			return true;
+		}
+		if (file == null) {
+			return false;
+		}
+		try {
+			final String root = bound.getCanonicalPath();
+			final String path = file.getCanonicalPath();
+			return path.equals(root) || path.startsWith(root + File.separator);
+		}
+		catch (final Exception e) {
+			return false;
+		}
+	}
+
 	/** Changes whenever a thread binds or leaves an account library. */
 	public static int libraryEpoch() {
 		return libraryEpoch;
