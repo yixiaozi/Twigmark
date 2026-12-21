@@ -9,6 +9,8 @@ echo "Deploying auth API -> $TARGET:/opt/twigmark-auth"
 
 ssh "$TARGET" 'mkdir -p /opt/twigmark-auth /data/twigmark/auth'
 scp "$ROOT/app.py" "$TARGET:/opt/twigmark-auth/app.py"
+scp "$ROOT/mcp_gateway.py" "$TARGET:/opt/twigmark-auth/mcp_gateway.py"
+scp "$ROOT/sync_store.py" "$TARGET:/opt/twigmark-auth/sync_store.py"
 scp "$ROOT/twigmark-auth.service" "$TARGET:/etc/systemd/system/twigmark-auth.service"
 
 ssh "$TARGET" 'bash -s' <<'REMOTE'

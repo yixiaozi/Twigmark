@@ -52,6 +52,7 @@ public final class TagColorStore {
 
 	private final Map colors = Collections.synchronizedMap(new LinkedHashMap());
 	private boolean loaded;
+	private int loadedEpoch = -1;
 	private final List changeListeners = Collections.synchronizedList(new ArrayList());
 
 	private TagColorStore() {
@@ -173,15 +174,17 @@ public final class TagColorStore {
 	}
 
 	private void ensureLoaded() {
-		if (loaded) {
+		final int epoch = MindMapDataRootResolver.libraryEpoch();
+		if (loaded && loadedEpoch == epoch) {
 			return;
 		}
 		synchronized (this) {
-			if (loaded) {
+			if (loaded && loadedEpoch == epoch) {
 				return;
 			}
 			load();
 			loaded = true;
+			loadedEpoch = epoch;
 		}
 	}
 

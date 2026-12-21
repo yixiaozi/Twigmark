@@ -12,6 +12,7 @@ MAPS=/data/mindmaps
 API_KEY_FILE=/opt/docear/mcp-api-key.txt
 DISPLAY_NUM=99
 export DISPLAY=":${DISPLAY_NUM}"
+umask 022
 
 if [[ ! -f "$API_KEY_FILE" ]]; then
   echo "Missing MCP API key file: $API_KEY_FILE" >&2
@@ -76,6 +77,9 @@ exec java -Xms64m -Xmx512m -XX:+UseSerialGC -Xss256k -XX:MaxMetaspaceSize=128m -
   -Dmcp.skipFullTagScan=true \
   -Dmcp.lowMemory=true \
   -Dmcp.auth.role=owner \
+  -Dmcp.library.root="${TWIGMARK_LIBRARY_ROOT:-/opt/twigmark-auth/data/files}" \
+  -Dmcp.library.configRoot="${TWIGMARK_LIBRARY_ROOT:-/opt/twigmark-auth/data/files}" \
+  -Dmcp.gateway.secretFile="${TWIGMARK_MCP_GATEWAY_SECRET:-/data/twigmark/auth/mcp-gateway.secret}" \
   -Dmcp.edtTimeoutMs=90000 \
   -Duser.language=zh -Duser.country=CN \
   -jar "$RUNTIME/framework.jar" \

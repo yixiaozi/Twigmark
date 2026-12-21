@@ -184,6 +184,12 @@ public final class McpMindMapService {
 	 * kick off a background scan and report warming until ready.
 	 */
 	private static List listMindMapFilesFast(final boolean[] warmingOut) {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			final List files = new ArrayList();
+			MindMapDataRootResolver.collectMindmapFiles(files);
+			sortFilesByModifiedDesc(files);
+			return files;
+		}
 		if (WorkspaceSideTabScanCache.isMindMapScanComplete()) {
 			final List snapshot = WorkspaceSideTabScanCache.getMindMapFilesSnapshot();
 			return snapshot != null ? snapshot : Collections.emptyList();
@@ -1273,9 +1279,11 @@ public final class McpMindMapService {
 		}
 		final String trimmed = filePath.trim();
 		final String cacheKey = normalizePathForMatch(trimmed);
-		final File cached = (File) PATH_RESOLVE_CACHE.get(cacheKey);
-		if (cached != null && cached.isFile()) {
-			return assertAccessibleMindMap(cached);
+		if (!MindMapDataRootResolver.isLibraryBound()) {
+			final File cached = (File) PATH_RESOLVE_CACHE.get(cacheKey);
+			if (cached != null && cached.isFile()) {
+				return assertAccessibleMindMap(cached);
+			}
 		}
 		final File direct = new File(trimmed);
 		if (direct.isFile() && direct.exists()) {
@@ -1335,7 +1343,9 @@ public final class McpMindMapService {
 
 	private static File rememberResolved(final String cacheKey, final File file) {
 		final File canonical = assertAccessibleMindMap(canonicalFile(file));
-		PATH_RESOLVE_CACHE.put(cacheKey, canonical);
+		if (!MindMapDataRootResolver.isLibraryBound()) {
+			PATH_RESOLVE_CACHE.put(cacheKey, canonical);
+		}
 		return canonical;
 	}
 

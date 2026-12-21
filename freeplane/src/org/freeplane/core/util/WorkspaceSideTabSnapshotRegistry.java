@@ -63,6 +63,9 @@ public final class WorkspaceSideTabSnapshotRegistry {
 	}
 
 	public static WorkspaceSideTabSnapshot getSnapshot() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return WorkspaceSideTabSnapshot.empty();
+		}
 		return new WorkspaceSideTabSnapshot(oneTimeReminders, recurringReminders, todos, pinnedEntries,
 				publishedEntries, recentlyModifiedEntries);
 	}

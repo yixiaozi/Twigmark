@@ -32,6 +32,7 @@ public final class LastSelectedNodeStore {
 
 	private final Properties properties = new Properties();
 	private boolean loaded;
+	private int loadedEpoch = -1;
 	private Timer flushTimer;
 	private String pendingMapKey;
 	private String pendingNodeId;
@@ -111,11 +112,13 @@ public final class LastSelectedNodeStore {
 	}
 
 	private void ensureLoaded() {
-		if (loaded) {
+		final int epoch = org.freeplane.core.util.MindMapDataRootResolver.libraryEpoch();
+		if (loaded && loadedEpoch == epoch) {
 			return;
 		}
 		load();
 		loaded = true;
+		loadedEpoch = epoch;
 	}
 
 	private File resolveFile() {

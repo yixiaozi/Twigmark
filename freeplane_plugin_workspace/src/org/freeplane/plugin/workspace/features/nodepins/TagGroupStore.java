@@ -57,6 +57,7 @@ public final class TagGroupStore {
 	private final Set pinnedIds = Collections.synchronizedSet(new HashSet());
 	private final Set pinnedMapKeys = Collections.synchronizedSet(new HashSet());
 	private boolean loaded;
+	private int loadedEpoch = -1;
 	private long nextId;
 	private String rememberedGroup = "";
 	private boolean rememberedDirect;
@@ -714,15 +715,17 @@ public final class TagGroupStore {
 	}
 
 	private void ensureLoaded() {
-		if (loaded) {
+		final int epoch = org.freeplane.core.util.MindMapDataRootResolver.libraryEpoch();
+		if (loaded && loadedEpoch == epoch) {
 			return;
 		}
 		synchronized (this) {
-			if (loaded) {
+			if (loaded && loadedEpoch == epoch) {
 				return;
 			}
 			load();
 			loaded = true;
+			loadedEpoch = epoch;
 		}
 	}
 

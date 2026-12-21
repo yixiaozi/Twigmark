@@ -621,6 +621,130 @@ def change_account_file(user_id: str, rel: str, content: Optional[bytes], messag
             conn.close()
 
 
+def commit_user_checkout(user_id: str, message: str) -> Optional[dict[str, Any]]:
+    """Commit the account checkout when a Java MCP tool changed files.
+
+    Shared ``.data`` files already in the current commit stay in the tree.
+    """
+    root = _user_dir(user_id)
+    now = _utc_now()
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            sync_store.ensure_sync_schema(conn)
+            head = sync_store.get_head(conn, user_id)
+            parent_id = head["id"] if head else None
+            previous: dict[str, tuple[str, int]] = {}
+            if parent_id:
+                rows = conn.execute(
+                    "SELECT path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ?",
+                    (parent_id,),
+                ).fetchall()
+                for row in rows:
+                    previous[row["path"]] = (row["blob_hash"], int(row["size"]))
+            current: dict[str, tuple[str, int]] = {}
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = sorted(d for d in dirnames if not _should_skip_dir(d))
+                for name in filenames:
+                    if _should_skip_file(name):
+                        continue
+                    full = os.path.join(dirpath, name)
+                    rel = os.path.relpath(full, root).replace(os.sep, "/")
+                    try:
+                        safe = _normalize_rel_path(rel)
+                    except ApiError:
+                        continue
+                    try:
+                        size = os.path.getsize(full)
+                    except OSError:
+                        if safe in previous:
+                            current[safe] = previous[safe]
+                        continue
+                    if size > MAX_FILE_BYTES:
+                        if safe in previous:
+                            current[safe] = previous[safe]
+                        continue
+                    with open(full, "rb") as fh:
+                        data = fh.read()
+                    digest = sync_store.sha256_bytes(data)
+                    current[safe] = (digest, len(data))
+            for path, meta in previous.items():
+                if not path.startswith(".data/"):
+                    continue
+                full = os.path.join(root, *path.split("/"))
+                if not os.path.isfile(full):
+                    continue
+                with open(full, "rb") as fh:
+                    data = fh.read()
+                digest = sync_store.sha256_bytes(data)
+                current[path] = (digest, len(data))
+            data_root = os.path.join(root, ".data")
+            if os.path.isdir(data_root):
+                for dirpath, dirnames, filenames in os.walk(data_root):
+                    for name in filenames:
+                        full = os.path.join(dirpath, name)
+                        rel = os.path.relpath(full, root).replace(os.sep, "/")
+                        if rel in current or not _shared_checkout_config(rel):
+                            continue
+                        with open(full, "rb") as fh:
+                            data = fh.read()
+                        if len(data) > MAX_FILE_BYTES:
+                            continue
+                        current[rel] = (sync_store.sha256_bytes(data), len(data))
+            if current == previous:
+                return None
+            entries = []
+            for path, (digest, size) in sorted(current.items()):
+                blob = os.path.join(root, *path.split("/"))
+                with open(blob, "rb") as fh:
+                    data = fh.read()
+                sync_store.put_blob(conn, BLOBS_ROOT, user_id, digest, data, now)
+                entries.append({"path": path, "blobHash": digest, "size": size})
+            commit = sync_store.create_commit(
+                conn,
+                BLOBS_ROOT,
+                user_id,
+                parent_id,
+                message or "mcp",
+                entries,
+                now,
+                _normalize_rel_path,
+            )
+            conn.commit()
+            sync_store.delete_blob_files(BLOBS_ROOT, user_id, commit.pop("prunedBlobs", []))
+            return commit
+        finally:
+            conn.close()
+
+
+def _shared_checkout_config(path: str) -> bool:
+    if path == ".data/.twigmarkignore":
+        return True
+    if path in {
+        ".data/tag-colors.properties",
+        ".data/workspace-item-colors.properties",
+        ".data/tag-groups.properties",
+        ".data/favorite-tag-groups.properties",
+        ".data/map-tab-groups.properties",
+        ".data/auto.mmfilter",
+        ".data/ribbons/accelerator-windows.properties",
+        ".data/templates/standard.mm",
+        ".data/scanner.xml",
+        ".data/formats.xml",
+        ".data/sync/ui-state.properties",
+        ".data/sync/workspace-expanded.properties",
+        ".data/sync/todoist-sync-map.properties",
+        ".data/sync/todoist.local.properties",
+        ".data/sync/twigmark-account.properties",
+        ".data/sync/timeline-sync.properties",
+        ".data/sync/encryption.properties",
+    }:
+        return True
+    if path.startswith(".data/session-open-maps") and path.endswith(".properties") and path.count("/") == 1:
+        return True
+    return path.startswith(".data/") and path.endswith("/favorites.settings")
+
+
 def delete_user_file(user_id: str, name: str) -> None:
     safe, full = _resolve_user_path(user_id, name)
     if not os.path.isfile(full):

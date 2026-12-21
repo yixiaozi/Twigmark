@@ -336,7 +336,11 @@ public final class McpHttpServer {
 			final String body = readBody(exchange);
 			final long started = System.currentTimeMillis();
 			String methodHint = "";
+			boolean entered = false;
+			boolean bound = false;
 			try {
+				bound = McpLibraryScope.enter(exchange);
+				entered = true;
 				McpRequestContext.begin(exchange, principal);
 				final JsonValue request = JsonParser.parse(body);
 				methodHint = extractMethodHint(request);
@@ -353,6 +357,9 @@ public final class McpHttpServer {
 					LogUtils.warn("Slow MCP request " + methodHint + " took " + elapsed + "ms");
 				}
 				McpRequestContext.end();
+				if (entered) {
+					McpLibraryScope.leave(bound);
+				}
 			}
 		}
 	}

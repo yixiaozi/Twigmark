@@ -14,7 +14,17 @@ import base64
 import json
 import os
 import re
+import threading
+import urllib.error
+import urllib.request
 from typing import Any, Optional
+
+JAVA_MCP_URL = os.environ.get("TWIGMARK_JAVA_MCP", "http://127.0.0.1:7720/mcp")
+JAVA_MCP_KEY_FILE = os.environ.get("TWIGMARK_JAVA_MCP_KEY", "/data/twigmark/auth/java-mcp.key")
+GATEWAY_SECRET_FILE = os.environ.get(
+    "TWIGMARK_MCP_GATEWAY_SECRET", "/data/twigmark/auth/mcp-gateway.secret"
+)
+_JAVA_LOCK = threading.Lock()
 
 MAX_READ_BYTES = 200_000
 MAX_LIST = 500
@@ -110,6 +120,7 @@ def public_info() -> dict[str, Any]:
         ],
         "login": "POST /api/auth/login",
         "tokens": "登录网站账号页后可以创建或作废 MCP 令牌",
+        "tools": "与桌面软件同一套 Java MCP 工具。请求只进入该账号自己的资料库。",
     }
 
 
@@ -160,27 +171,74 @@ def _one(auth, user: dict[str, Any], message: Any) -> Optional[dict[str, Any]]:
     msg_id = message.get("id", None)
     params = message.get("params") if isinstance(message.get("params"), dict) else {}
     if "id" not in message:
-        if method in ("notifications/initialized", "initialized"):
-            return None
         return None
     try:
-        if method == "initialize":
-            result = _initialize(params)
-        elif method == "ping":
-            result = {}
-        elif method == "tools/list":
-            result = {"tools": TOOLS}
-        elif method == "tools/call":
-            result = _call(auth, user, params)
-        elif method in ("notifications/initialized", "initialized"):
-            result = {}
-        else:
-            return _error(msg_id, -32601, "不支持的方法: " + method)
+        return _forward(auth, user, message)
     except auth.ApiError as err:
         return _tool_error(msg_id, err.message)
     except Exception as exc:  # noqa: BLE001
         return _tool_error(msg_id, str(exc) or exc.__class__.__name__)
-    return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+
+def _forward(auth, user: dict[str, Any], message: dict[str, Any]) -> dict[str, Any]:
+    library = auth._user_dir(user["id"])
+    state = os.path.join(library, ".data")
+    os.makedirs(state, exist_ok=True)
+    method = str(message.get("method") or "")
+    before = _checkout_stamp(library) if method == "tools/call" else None
+    body = json.dumps(message, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        JAVA_MCP_URL,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": "Bearer " + _read_secret(JAVA_MCP_KEY_FILE),
+            "X-Twigmark-Gateway": _read_secret(GATEWAY_SECRET_FILE),
+            "X-Twigmark-Library": library,
+            "X-Twigmark-Config": state,
+        },
+    )
+    with _JAVA_LOCK:
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", "replace")
+            raise RuntimeError("Java MCP 返回 " + str(err.code) + " " + detail[:300]) from err
+        except urllib.error.URLError as err:
+            raise RuntimeError("Java MCP 没有启动") from err
+        reply = json.loads(raw.decode("utf-8"))
+        if before is not None and _checkout_stamp(library) != before:
+            auth.commit_user_checkout(
+                user["id"],
+                "mcp " + str((message.get("params") or {}).get("name") or "tool"),
+            )
+    return reply
+
+
+def _checkout_stamp(root: str) -> tuple:
+    rows = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(dirnames)
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            rows.append((rel, int(st.st_mtime), int(st.st_size)))
+    rows.sort()
+    return tuple(rows)
+
+
+def _read_secret(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as fh:
+        value = fh.read().strip()
+    if not value:
+        raise RuntimeError("缺少 MCP 密钥文件")
+    return value
 
 
 def _initialize(params: dict[str, Any]) -> dict[str, Any]:

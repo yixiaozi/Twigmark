@@ -128,6 +128,8 @@ public final class ProductSettingsDialog extends JDialog {
 	private final JLabel accountIdentityLabel = DocearUiTheme.titleLabel(" ");
 	private final JLabel accountStatusLabel = DocearUiTheme.mutedLabel(" ");
 	private final JTextArea accountLogArea = new JTextArea(8, 42);
+	private final JTextArea syncIgnoreArea = new JTextArea(12, 42);
+	private final JLabel syncIgnoreStatus = DocearUiTheme.mutedLabel(" ");
 	private JPanel accountLoginBox;
 	private JLabel accountHintLabel;
 	private JButton accountLoginButton;
@@ -589,6 +591,13 @@ public final class ProductSettingsDialog extends JDialog {
 		return panel;
 	}
 
+	private void saveSyncIgnoreFile() {
+		final File root = MindMapDataRootResolver.getWorkingDirectory();
+		org.docear.plugin.core.auth.TwigmarkSyncIgnore.write(root,
+		        syncIgnoreArea.getText() == null ? "" : syncIgnoreArea.getText());
+		syncIgnoreStatus.setText("\u5df2\u4fdd\u5b58\u5230 .data/.twigmarkignore");
+	}
+
 	private JPanel buildSyncTab() {
 		final JPanel panel = formPanel();
 		final GridBagConstraints c = baseConstraints();
@@ -631,6 +640,50 @@ public final class ProductSettingsDialog extends JDialog {
 		c.gridy = row++;
 		c.fill = GridBagConstraints.NONE;
 		panel.add(actions, c);
+		addLabel(panel, c, row, ".data/.twigmarkignore");
+		row++;
+		syncIgnoreArea.setEditable(true);
+		syncIgnoreArea.setLineWrap(false);
+		syncIgnoreArea.setWrapStyleWord(false);
+		syncIgnoreArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+		syncIgnoreArea.setText(org.docear.plugin.core.auth.TwigmarkSyncIgnore
+		        .readText(MindMapDataRootResolver.getWorkingDirectory()));
+		final JScrollPane ignoreScroll = new JScrollPane(syncIgnoreArea);
+		ignoreScroll.setPreferredSize(new Dimension(520, 220));
+		c.gridx = 0;
+		c.gridy = row;
+		c.gridwidth = 3;
+		c.weightx = 1;
+		c.fill = GridBagConstraints.BOTH;
+		panel.add(ignoreScroll, c);
+		row++;
+		final JPanel ignoreActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+		ignoreActions.setOpaque(false);
+		final JButton ignoreReload = DocearUiTheme.softButton("\u91cd\u65b0\u8bfb\u53d6");
+		final JButton ignoreSave = DocearUiTheme.softButton("\u4fdd\u5b58");
+		ignoreReload.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				syncIgnoreArea.setText(org.docear.plugin.core.auth.TwigmarkSyncIgnore
+				        .readText(MindMapDataRootResolver.getWorkingDirectory()));
+				syncIgnoreStatus.setText("\u5df2\u4ece .data/.twigmarkignore \u8bfb\u53d6");
+			}
+		});
+		ignoreSave.addActionListener(new ActionListener() {
+			public void actionPerformed(final ActionEvent e) {
+				saveSyncIgnoreFile();
+			}
+		});
+		ignoreActions.add(ignoreReload);
+		ignoreActions.add(ignoreSave);
+		ignoreActions.add(syncIgnoreStatus);
+		c.gridy = row++;
+		c.fill = GridBagConstraints.HORIZONTAL;
+		panel.add(ignoreActions, c);
+		c.gridy = row;
+		panel.add(DocearUiTheme.mutedLabel(
+		        "\u8fd9\u91cc\u6539\u7684\u5c31\u662f\u8fd9\u4e2a\u6587\u4ef6\u3002\u5199\u6cd5\u548c .gitignore \u76f8\u540c\uff0c\u4fdd\u5b58\u540e\u4f1a\u540c\u6b65\u5230\u670d\u52a1\u5668\u3002\u547d\u4e2d\u7684\u6587\u4ef6\u4ecd\u7559\u5728\u672c\u673a\u3002"),
+		        c);
+		row++;
 		addLabel(panel, c, row, TextUtils.getText("ProductSettingsAction.account.sync_log"));
 		row++;
 		accountLogArea.setEditable(false);
@@ -638,7 +691,7 @@ public final class ProductSettingsDialog extends JDialog {
 		accountLogArea.setWrapStyleWord(true);
 		accountLogArea.setFont(DocearUiTheme.font(12f));
 		final JScrollPane logScroll = new JScrollPane(accountLogArea);
-		logScroll.setPreferredSize(new Dimension(520, 320));
+		logScroll.setPreferredSize(new Dimension(520, 220));
 		c.gridx = 0;
 		c.gridy = row;
 		c.gridwidth = 3;
@@ -1624,6 +1677,8 @@ public final class ProductSettingsDialog extends JDialog {
 		inboxDirField.setText(rc.getProperty(PROP_INBOX_DIRECTORY, ""));
 		inboxFileField.setText(rc.getProperty(PROP_INBOX_FILENAME, "\u6536\u4ef6\u7bb1.mm"));
 		accountApiBaseField.setText(rc.getProperty(TwigmarkAuthClient.PROP_API_BASE, TwigmarkAuthClient.DEFAULT_API_BASE));
+		syncIgnoreArea.setText(org.docear.plugin.core.auth.TwigmarkSyncIgnore
+		        .readText(MindMapDataRootResolver.getWorkingDirectory()));
 		accountUserField.setText(TwigmarkAuthClient.currentUsername());
 		accountEditingLogin = !TwigmarkAuthClient.isSignedIn();
 		refreshAccountChrome();
@@ -1783,6 +1838,8 @@ public final class ProductSettingsDialog extends JDialog {
 		        inboxFileField.getText() == null || inboxFileField.getText().trim().length() == 0
 		                ? "\u6536\u4ef6\u7bb1.mm" : inboxFileField.getText().trim());
 		TwigmarkAuthClient.persistApiBase(accountApiBaseField.getText());
+		org.docear.plugin.core.auth.TwigmarkSyncIgnore.write(workingDir,
+		        syncIgnoreArea.getText() == null ? "" : syncIgnoreArea.getText());
 		saveTimelineForm();
 
 		applyEagleFieldsToConfig();

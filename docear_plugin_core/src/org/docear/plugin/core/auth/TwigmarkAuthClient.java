@@ -300,9 +300,13 @@ public final class TwigmarkAuthClient {
 		int downloaded = 0;
 		boolean styleUpdated = false;
 		boolean sharedUpdated = false;
+		final TwigmarkSyncIgnore ignore = TwigmarkSyncIgnore.load(localRoot);
 		report(progress, "download", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
+			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)) {
+				continue;
+			}
 			wanted.add(entry.path);
 			final File target = new File(localRoot, entry.path.replace('/', File.separatorChar));
 			if (target.isFile() && entry.blobHash.equals(sha256Hex(readFile(target)))) {
@@ -475,9 +479,13 @@ public final class TwigmarkAuthClient {
 		int kept = 0;
 		boolean styleUpdated = false;
 		boolean sharedUpdated = false;
+		final TwigmarkSyncIgnore ignore = TwigmarkSyncIgnore.load(localRoot);
 		report(progress, "download", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
+			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)) {
+				continue;
+			}
 			if (i % 25 == 0) {
 				report(progress, "download", i, remoteEntries.size(), entry.path);
 			}
@@ -1183,6 +1191,11 @@ public final class TwigmarkAuthClient {
 	}
 
 	private static void collectFiles(final File root, final File dir, final List out) {
+		collectFiles(root, dir, out, TwigmarkSyncIgnore.load(root), "");
+	}
+
+	private static void collectFiles(final File root, final File dir, final List out, final TwigmarkSyncIgnore ignore,
+	        final String prefix) {
 		final File[] children = dir.listFiles();
 		if (children == null) {
 			return;
@@ -1190,6 +1203,7 @@ public final class TwigmarkAuthClient {
 		for (int i = 0; i < children.length; i++) {
 			final File child = children[i];
 			final String name = child.getName();
+			final String relative = prefix.length() == 0 ? name : prefix + "/" + name;
 			if (".data".equals(name) && child.isDirectory() && dir.equals(root)) {
 				collectSharedConfig(child, out);
 				continue;
@@ -1197,8 +1211,11 @@ public final class TwigmarkAuthClient {
 			if (shouldSkipDir(name) && child.isDirectory()) {
 				continue;
 			}
+			if (ignore.excludes(relative, child.isDirectory())) {
+				continue;
+			}
 			if (child.isDirectory()) {
-				collectFiles(root, child, out);
+				collectFiles(root, child, out, ignore, relative);
 			}
 			else if (child.isFile() && !shouldSkipFile(name)) {
 				out.add(child);
@@ -1208,6 +1225,7 @@ public final class TwigmarkAuthClient {
 
 	/** Preferences the user chose to keep with the library. The rest of .data stays local. */
 	private static void collectSharedConfig(final File dataDir, final List out) {
+		addSharedConfig(out, new File(dataDir, TwigmarkSyncIgnore.FILE_NAME));
 		addSharedConfig(out, new File(dataDir, "tag-colors.properties"));
 		addSharedConfig(out, new File(dataDir, "workspace-item-colors.properties"));
 		addSharedConfig(out, new File(dataDir, "tag-groups.properties"));
@@ -1252,7 +1270,8 @@ public final class TwigmarkAuthClient {
 	}
 
 	private static boolean isSharedConfigPath(final String relativePath) {
-		return ".data/tag-colors.properties".equals(relativePath)
+		return TwigmarkSyncIgnore.SYNC_PATH.equals(relativePath)
+		        || ".data/tag-colors.properties".equals(relativePath)
 		        || ".data/workspace-item-colors.properties".equals(relativePath)
 		        || ".data/tag-groups.properties".equals(relativePath)
 		        || ".data/favorite-tag-groups.properties".equals(relativePath)

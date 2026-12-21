@@ -46,14 +46,23 @@ public final class WorkspaceSideTabScanCache {
 	}
 
 	public static boolean isMindMapScanComplete() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return true;
+		}
 		return mindMapScanComplete;
 	}
 
 	public static boolean isAllFilesScanComplete() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return true;
+		}
 		return allFilesScanComplete;
 	}
 
 	public static List<File> getMindMapFilesSnapshot() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return collectBoundMindMaps();
+		}
 		if (!mindMapScanComplete) {
 			return null;
 		}
@@ -67,6 +76,9 @@ public final class WorkspaceSideTabScanCache {
 	 * publish into the cache so subsequent MCP queries avoid another full walk.
 	 */
 	public static List<File> getMindMapFilesOrCollect() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return collectBoundMindMaps();
+		}
 		final List<File> snapshot = getMindMapFilesSnapshot();
 		if (snapshot != null) {
 			return snapshot;
@@ -83,6 +95,9 @@ public final class WorkspaceSideTabScanCache {
 	 * (MCP tools, web library) avoid a second full directory scan.
 	 */
 	public static void publishMindMapFiles(final List<File> files) {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return;
+		}
 		final List<File> copy = files == null ? new ArrayList<File>() : new ArrayList<File>(files);
 		synchronized (WorkspaceSideTabScanCache.class) {
 			mindMapFiles = copy;
@@ -101,12 +116,30 @@ public final class WorkspaceSideTabScanCache {
 	}
 
 	public static List<File> getAllFilesSnapshot() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			final List<File> files = new ArrayList<File>();
+			final File[] scanRoots = MindMapDataRootResolver.getScanRoots();
+			for (int i = 0; i < scanRoots.length; i++) {
+				if (scanRoots[i] != null && scanRoots[i].exists()) {
+					collectAllFiles(scanRoots[i], files);
+				}
+			}
+			sortByLastModifiedDesc(files);
+			return files;
+		}
 		if (!allFilesScanComplete) {
 			return null;
 		}
 		synchronized (WorkspaceSideTabScanCache.class) {
 			return new ArrayList<File>(allFiles);
 		}
+	}
+
+	private static List<File> collectBoundMindMaps() {
+		final List<File> files = new ArrayList<File>();
+		MindMapDataRootResolver.collectMindmapFiles(files);
+		sortByLastModifiedDesc(files);
+		return files;
 	}
 
 	private static void preloadMindMapFiles() {

@@ -35,6 +35,7 @@ public final class WorkspaceItemColorStore {
 	private final Map textColors = Collections.synchronizedMap(new LinkedHashMap());
 	private final Map folderColors = Collections.synchronizedMap(new LinkedHashMap());
 	private boolean loaded;
+	private int loadedEpoch = -1;
 	private final List changeListeners = Collections.synchronizedList(new ArrayList());
 
 	private WorkspaceItemColorStore() {
@@ -212,15 +213,17 @@ public final class WorkspaceItemColorStore {
 	}
 
 	private void ensureLoaded() {
-		if (loaded) {
+		final int epoch = org.freeplane.core.util.MindMapDataRootResolver.libraryEpoch();
+		if (loaded && loadedEpoch == epoch) {
 			return;
 		}
 		synchronized (this) {
-			if (loaded) {
+			if (loaded && loadedEpoch == epoch) {
 				return;
 			}
 			load();
 			loaded = true;
+			loadedEpoch = epoch;
 		}
 	}
 

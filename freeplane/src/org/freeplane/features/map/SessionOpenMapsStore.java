@@ -42,6 +42,7 @@ public final class SessionOpenMapsStore {
 
 	private final Properties properties = new Properties();
 	private boolean loaded;
+	private int loadedEpoch = -1;
 	/** Once true, refuse further writes so quit-time tab closes cannot wipe the list. */
 	private volatile boolean frozen;
 	/** Disk write failed (often a hidden file). The next save must retry even if the list did not change. */
@@ -220,11 +221,13 @@ public final class SessionOpenMapsStore {
 	}
 
 	private void ensureLoaded() {
-		if (loaded) {
+		final int epoch = org.freeplane.core.util.MindMapDataRootResolver.libraryEpoch();
+		if (loaded && loadedEpoch == epoch) {
 			return;
 		}
 		load();
 		loaded = true;
+		loadedEpoch = epoch;
 	}
 
 	private File resolveFile() {

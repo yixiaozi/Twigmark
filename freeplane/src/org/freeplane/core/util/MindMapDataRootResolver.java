@@ -95,6 +95,9 @@ public final class MindMapDataRootResolver {
 	private static final String GLOBAL_RESOURCE_DIR_PROPERTY = "org.freeplane.globalresourcedir";
 
 	private static volatile File cachedWorkingDirectory;
+	private static final ThreadLocal LIBRARY_WORKING = new ThreadLocal();
+	private static final ThreadLocal LIBRARY_CONFIG = new ThreadLocal();
+	private static volatile int libraryEpoch;
 	private static volatile File cachedConfigDirectory;
 	/** Set when the user just picked a brand-new / empty working directory. */
 	private static volatile boolean pendingDefaultContentSeed;
@@ -239,7 +242,36 @@ public final class MindMapDataRootResolver {
 	 * Always non-null; created on demand.
 	 * When {@code working-directory.txt} is missing (and no env override), prompts once.
 	 */
+	/** Bind this thread to one account library. Other threads keep the process default. */
+	public static void bindLibrary(final File workingDirectory, final File configDirectory) {
+		if (workingDirectory == null || configDirectory == null) {
+			throw new IllegalArgumentException("Library directories are required");
+		}
+		LIBRARY_WORKING.set(workingDirectory.getAbsoluteFile());
+		LIBRARY_CONFIG.set(configDirectory.getAbsoluteFile());
+		libraryEpoch++;
+	}
+
+	public static void unbindLibrary() {
+		LIBRARY_WORKING.remove();
+		LIBRARY_CONFIG.remove();
+		libraryEpoch++;
+	}
+
+	public static boolean isLibraryBound() {
+		return LIBRARY_WORKING.get() != null;
+	}
+
+	/** Changes whenever a thread binds or leaves an account library. */
+	public static int libraryEpoch() {
+		return libraryEpoch;
+	}
+
 	public static File getWorkingDirectory() {
+		final File bound = (File) LIBRARY_WORKING.get();
+		if (bound != null) {
+			return bound;
+		}
 		File cached = cachedWorkingDirectory;
 		if (cached != null) {
 			return cached;
@@ -261,6 +293,10 @@ public final class MindMapDataRootResolver {
 	 * Always non-null; created on demand.
 	 */
 	public static File getApplicationConfigDirectory() {
+		final File bound = (File) LIBRARY_CONFIG.get();
+		if (bound != null) {
+			return bound;
+		}
 		File cached = cachedConfigDirectory;
 		if (cached != null) {
 			return cached;
@@ -487,6 +523,10 @@ public final class MindMapDataRootResolver {
 	 * Directories to scan for .mm files: working directory, workspace projects, open maps.
 	 */
 	public static File[] getScanRoots() {
+		final File bound = (File) LIBRARY_WORKING.get();
+		if (bound != null) {
+			return new File[] { bound };
+		}
 		final Set roots = new LinkedHashSet();
 		addCanonicalRoot(roots, getWorkingDirectory());
 		collectProjectRootsFromWorkspace(roots);

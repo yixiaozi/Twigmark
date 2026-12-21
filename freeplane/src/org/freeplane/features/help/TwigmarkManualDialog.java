@@ -130,7 +130,8 @@ public final class TwigmarkManualDialog extends JDialog {
 		        + "<li><code>.data/sync/timeline-sync.properties</code>　时间轴账号。电脑名仍用这台机器自己的名字</li>"
 		        + "<li><code>.data/sync/encryption.properties</code>　节点加密口令。到另一台电脑后会按那台机器重新加密保存</li></ul>"
 		        + "<p>带绝对路径的内容先改成相对资料库的路径。这边还没有的文件夹或导图会跳过，另一台电脑上的记录还留着，等文件到了再展开或接上。</p>"
-		        + "<p>点一次「同步」或「提交」之后，新加的这些才会第一次上传。</p>");
+		        + "<p>点一次「同步」或「提交」之后，新加的这些才会第一次上传。</p>"
+		        + "<p>不想上传的文件写在设置的「同步」页，保存成 <code>.data/.twigmarkignore</code>。写法和 <code>.gitignore</code> 相同，这份规则本身会同步。命中的文件留在本机，下一次提交后从服务器当前目录里去掉。</p>");
 	}
 
 	private static String pageLocal() {
