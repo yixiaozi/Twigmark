@@ -10,9 +10,11 @@ import java.io.OutputStreamWriter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.freeplane.core.util.MindMapDataRootResolver;
 
@@ -24,13 +26,24 @@ public final class TwigmarkSyncSnapshot {
 	public static final class Change {
 		public final String kind;
 		public final String path;
+		public final String fromPath;
+		public final boolean directory;
 
 		public Change(final String kind, final String path) {
+			this(kind, path, "", false);
+		}
+
+		public Change(final String kind, final String path, final String fromPath, final boolean directory) {
 			this.kind = kind;
 			this.path = path;
+			this.fromPath = fromPath == null ? "" : fromPath;
+			this.directory = directory;
 		}
 
 		public String label() {
+			if ("更名".equals(kind) && fromPath.length() > 0) {
+				return "更名  " + fromPath + "  →  " + path;
+			}
 			return kind + "  " + path;
 		}
 
@@ -40,6 +53,9 @@ public final class TwigmarkSyncSnapshot {
 		}
 
 		public String toString() {
+			if ("更名".equals(kind)) {
+				return label();
+			}
 			return kind + "  " + fileName();
 		}
 	}
@@ -124,13 +140,501 @@ public final class TwigmarkSyncSnapshot {
 				lines.add(change.label());
 			}
 		}
+		final List folded = foldRenames(changes, baseline, current, root);
+		lines.clear();
+		for (int i = 0; i < folded.size(); i++) {
+			lines.add(((Change) folded.get(i)).label());
+		}
 		Collections.sort(lines);
-		Collections.sort(changes, new java.util.Comparator() {
+		Collections.sort(folded, new java.util.Comparator() {
 			public int compare(final Object a, final Object b) {
 				return ((Change) a).label().compareTo(((Change) b).label());
 			}
 		});
-		return new Delta(true, lines.size(), lines, changes);
+		return new Delta(true, lines.size(), lines, folded);
+	}
+
+	/**
+	 * Turn a directory rename into one 更名 row, and a file rename into 更名
+	 * instead of a delete plus an add. {@code older} and {@code newer} map path to
+	 * a content signature (fingerprint or blob hash).
+	 */
+	public static List foldRenames(final List changes, final Map older, final Map newer) {
+		return foldRenames(changes, older, newer, null);
+	}
+
+	public static List foldRenames(final List changes, final Map older, final Map newer, final File root) {
+		final List modified = new ArrayList();
+		final List deleted = new ArrayList();
+		final List added = new ArrayList();
+		if (changes != null) {
+			for (int i = 0; i < changes.size(); i++) {
+				final Change change = (Change) changes.get(i);
+				if ("删除".equals(change.kind)) {
+					deleted.add(change.path);
+				}
+				else if ("新增".equals(change.kind)) {
+					added.add(change.path);
+				}
+				else {
+					modified.add(change);
+				}
+			}
+		}
+		final Set deletedLeft = new HashSet(deleted);
+		final Set addedLeft = new HashSet(added);
+		final List folded = new ArrayList();
+		final List dirRenames = directoryRenames(deletedLeft, addedLeft, older, newer);
+		for (int i = 0; i < dirRenames.size(); i++) {
+			final String[] pair = (String[]) dirRenames.get(i);
+			folded.add(new Change("更名", pair[1], pair[0], true));
+			markCovered(deletedLeft, pair[0]);
+			markCovered(addedLeft, pair[1]);
+			addEditedInside(folded, modified, pair[0], pair[1], older, newer);
+		}
+		pairFileRenames(folded, deletedLeft, addedLeft, older, newer, root);
+		final Iterator deletedIt = deletedLeft.iterator();
+		while (deletedIt.hasNext()) {
+			folded.add(new Change("删除", String.valueOf(deletedIt.next())));
+		}
+		final Iterator addedIt = addedLeft.iterator();
+		while (addedIt.hasNext()) {
+			folded.add(new Change("新增", String.valueOf(addedIt.next())));
+		}
+		folded.addAll(modified);
+		return folded;
+	}
+
+	private static List directoryRenames(final Set deleted, final Set added, final Map older, final Map newer) {
+		final List candidates = new ArrayList();
+		final Iterator deletedIt = deleted.iterator();
+		while (deletedIt.hasNext()) {
+			String dir = parentOf(String.valueOf(deletedIt.next()));
+			while (dir.length() > 0) {
+				if (!candidates.contains(dir)) {
+					candidates.add(dir);
+				}
+				dir = parentOf(dir);
+			}
+		}
+		Collections.sort(candidates, new java.util.Comparator() {
+			public int compare(final Object a, final Object b) {
+				return String.valueOf(a).length() - String.valueOf(b).length();
+			}
+		});
+		final List chosen = new ArrayList();
+		for (int i = 0; i < candidates.size(); i++) {
+			final String oldDir = String.valueOf(candidates.get(i));
+			if (coveredBy(chosen, oldDir)) {
+				continue;
+			}
+			final String newDir = matchingNewDir(oldDir, deleted, added, older, newer);
+			if (newDir != null) {
+				chosen.add(new String[] { oldDir, newDir });
+			}
+		}
+		return chosen;
+	}
+
+	private static String matchingNewDir(final String oldDir, final Set deleted, final Set added, final Map older,
+	        final Map newer) {
+		if (hasPathUnder(newer, oldDir) || older == null || newer == null) {
+			return null;
+		}
+		final Set oldRels = relativePaths(deleted, oldDir);
+		if (oldRels.isEmpty() || !oldRels.equals(relativePaths(keysUnder(older, oldDir), oldDir))) {
+			return null;
+		}
+		String found = null;
+		final Iterator addedIt = added.iterator();
+		while (addedIt.hasNext()) {
+			final String path = String.valueOf(addedIt.next());
+			final String rel = relativeIfUnderParentSwap(path, oldRels);
+			if (rel == null) {
+				continue;
+			}
+			final String candidate = path.substring(0, path.length() - rel.length() - 1);
+			if (candidate.length() == 0 || candidate.equals(oldDir) || hasPathUnder(older, candidate)) {
+				continue;
+			}
+			if (!oldRels.equals(relativePaths(keysUnder(newer, candidate), candidate))) {
+				continue;
+			}
+			if (!oldRels.equals(relativePaths(added, candidate))) {
+				continue;
+			}
+			if (found != null && !found.equals(candidate)) {
+				return null;
+			}
+			found = candidate;
+		}
+		return found;
+	}
+
+	private static String relativeIfUnderParentSwap(final String path, final Set oldRels) {
+		String found = null;
+		final Iterator it = oldRels.iterator();
+		while (it.hasNext()) {
+			final String rel = String.valueOf(it.next());
+			if (path.endsWith("/" + rel) && (found == null || rel.length() > found.length())) {
+				found = rel;
+			}
+		}
+		return found;
+	}
+
+	private static void addEditedInside(final List folded, final List modified, final String oldDir, final String newDir,
+	        final Map older, final Map newer) {
+		if (older == null || newer == null) {
+			return;
+		}
+		final Iterator it = newer.entrySet().iterator();
+		while (it.hasNext()) {
+			final Map.Entry entry = (Map.Entry) it.next();
+			final String path = String.valueOf(entry.getKey());
+			if (!under(path, newDir)) {
+				continue;
+			}
+			final String oldPath = oldDir + path.substring(newDir.length());
+			final Object before = older.get(oldPath);
+			if (before != null && !before.equals(entry.getValue()) && !containsPath(modified, path)) {
+				folded.add(new Change("修改", path));
+			}
+		}
+	}
+
+	private static void pairFileRenames(final List folded, final Set deletedLeft, final Set addedLeft, final Map older,
+	        final Map newer, final File root) {
+		final List deleted = new ArrayList(deletedLeft);
+		final List added = new ArrayList(addedLeft);
+		final Set usedAdded = new HashSet();
+		for (int i = 0; i < deleted.size(); i++) {
+			final String oldPath = String.valueOf(deleted.get(i));
+			final String signature = signatureOf(older, oldPath);
+			if (signature.length() == 0) {
+				continue;
+			}
+			String match = uniqueAdded(added, usedAdded, newer, signature, fileNameOf(oldPath));
+			if (match == null) {
+				match = uniqueAdded(added, usedAdded, newer, signature, null);
+			}
+			if (match == null) {
+				continue;
+			}
+			usedAdded.add(match);
+			deletedLeft.remove(oldPath);
+			addedLeft.remove(match);
+			folded.add(new Change("更名", match, oldPath, false));
+		}
+		pairSimilarRenames(folded, deletedLeft, addedLeft, root);
+	}
+
+	/** A rename that also rewrote the file no longer has the old size and time. */
+	private static void pairSimilarRenames(final List folded, final Set deletedLeft, final Set addedLeft,
+	        final File root) {
+		if (root == null || deletedLeft.isEmpty() || addedLeft.isEmpty()) {
+			return;
+		}
+		final List deleted = new ArrayList(deletedLeft);
+		final List added = new ArrayList(addedLeft);
+		final Set usedAdded = new HashSet();
+		final String commitId = lastCommitId();
+		for (int i = 0; i < deleted.size() && i < 40; i++) {
+			final String oldPath = String.valueOf(deleted.get(i));
+			final byte[] before = previousBytes(root, commitId, oldPath);
+			String match = null;
+			int matches = 0;
+			for (int j = 0; j < added.size(); j++) {
+				final String newPath = String.valueOf(added.get(j));
+				if (usedAdded.contains(newPath) || !sameExtension(oldPath, newPath)) {
+					continue;
+				}
+				final byte[] after = currentBytes(root, newPath);
+				if (!similarRename(oldPath, newPath, before, after)) {
+					continue;
+				}
+				matches++;
+				match = newPath;
+				if (matches > 1) {
+					break;
+				}
+			}
+			if (matches != 1 || match == null) {
+				continue;
+			}
+			usedAdded.add(match);
+			deletedLeft.remove(oldPath);
+			addedLeft.remove(match);
+			folded.add(new Change("更名", match, oldPath, false));
+		}
+	}
+
+	private static boolean similarRename(final String oldPath, final String newPath, final byte[] before,
+	        final byte[] after) {
+		if (after == null) {
+			return false;
+		}
+		if (before != null && before.length > 0) {
+			if (java.util.Arrays.equals(before, after)) {
+				return true;
+			}
+			if (oldPath.toLowerCase().endsWith(".mm") && newPath.toLowerCase().endsWith(".mm")) {
+				return sameMindMap(before, after);
+			}
+			return false;
+		}
+		return relatedNameInSameFolder(oldPath, newPath);
+	}
+
+	private static boolean sameMindMap(final byte[] before, final byte[] after) {
+		final Set oldIds = nodeIds(before);
+		final Set newIds = nodeIds(after);
+		if (oldIds.isEmpty() || newIds.isEmpty()) {
+			return false;
+		}
+		int overlap = 0;
+		final Iterator it = oldIds.iterator();
+		while (it.hasNext()) {
+			if (newIds.contains(it.next())) {
+				overlap++;
+			}
+		}
+		final int smaller = Math.min(oldIds.size(), newIds.size());
+		return overlap > 0 && overlap * 5 >= smaller * 3;
+	}
+
+	private static Set nodeIds(final byte[] data) {
+		final Set ids = new HashSet();
+		final String text = new String(data, java.nio.charset.Charset.forName("UTF-8"));
+		int from = 0;
+		while (true) {
+			final int at = text.indexOf("ID=\"", from);
+			if (at < 0) {
+				break;
+			}
+			final int start = at + 4;
+			final int end = text.indexOf('"', start);
+			if (end < 0) {
+				break;
+			}
+			ids.add(text.substring(start, end));
+			from = end + 1;
+		}
+		return ids;
+	}
+
+	private static boolean relatedNameInSameFolder(final String oldPath, final String newPath) {
+		if (!parentOf(oldPath).equals(parentOf(newPath))) {
+			return false;
+		}
+		final String oldStem = stemOf(oldPath);
+		final String newStem = stemOf(newPath);
+		if (oldStem.length() == 0 || newStem.length() == 0) {
+			return false;
+		}
+		return newStem.startsWith(oldStem) || oldStem.startsWith(newStem);
+	}
+
+	private static boolean sameExtension(final String left, final String right) {
+		return extensionOf(left).equals(extensionOf(right));
+	}
+
+	private static String extensionOf(final String path) {
+		final String name = fileNameOf(path).toLowerCase();
+		final int dot = name.lastIndexOf('.');
+		return dot < 0 ? "" : name.substring(dot);
+	}
+
+	private static String stemOf(final String path) {
+		final String name = fileNameOf(path);
+		final int dot = name.lastIndexOf('.');
+		return dot <= 0 ? name : name.substring(0, dot);
+	}
+
+	private static byte[] currentBytes(final File root, final String path) {
+		final File file = new File(root, path.replace('/', File.separatorChar));
+		return readLimited(file);
+	}
+
+	private static byte[] previousBytes(final File root, final String commitId, final String path) {
+		final String hash = baseHash(commitId, path);
+		if (hash != null) {
+			final File cached = new File(new File(System.getProperty("java.io.tmpdir"), "twigmark-sync-blobs"),
+			        hash + ".mm");
+			final byte[] cachedBytes = readLimited(cached);
+			if (cachedBytes != null) {
+				return cachedBytes;
+			}
+		}
+		return gitBytes(root, path);
+	}
+
+	private static byte[] gitBytes(final File root, final String path) {
+		Process process = null;
+		try {
+			process = Runtime.getRuntime().exec(new String[] { "git", "-C", root.getAbsolutePath(), "show",
+			        "HEAD:" + path });
+			final java.io.InputStream in = process.getInputStream();
+			final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			final byte[] buf = new byte[8192];
+			int n;
+			int total = 0;
+			while ((n = in.read(buf)) >= 0) {
+				total += n;
+				if (total > 2 * 1024 * 1024) {
+					process.destroy();
+					return null;
+				}
+				out.write(buf, 0, n);
+			}
+			if (process.waitFor() != 0) {
+				return null;
+			}
+			return out.toByteArray();
+		}
+		catch (Exception ex) {
+			return null;
+		}
+		finally {
+			if (process != null) {
+				process.destroy();
+			}
+		}
+	}
+
+	private static byte[] readLimited(final File file) {
+		if (file == null || !file.isFile() || file.length() <= 0 || file.length() > 2 * 1024 * 1024) {
+			return null;
+		}
+		FileInputStream in = null;
+		try {
+			in = new FileInputStream(file);
+			final byte[] data = new byte[(int) file.length()];
+			int off = 0;
+			while (off < data.length) {
+				final int n = in.read(data, off, data.length - off);
+				if (n < 0) {
+					break;
+				}
+				off += n;
+			}
+			return off == data.length ? data : null;
+		}
+		catch (Exception ex) {
+			return null;
+		}
+		finally {
+			if (in != null) {
+				try {
+					in.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+	}
+
+	private static String uniqueAdded(final List added, final Set usedAdded, final Map newer, final String signature,
+	        final String fileName) {
+		String found = null;
+		for (int i = 0; i < added.size(); i++) {
+			final String path = String.valueOf(added.get(i));
+			if (usedAdded.contains(path) || !signature.equals(signatureOf(newer, path))) {
+				continue;
+			}
+			if (fileName != null && !fileName.equals(fileNameOf(path))) {
+				continue;
+			}
+			if (found != null) {
+				return null;
+			}
+			found = path;
+		}
+		return found;
+	}
+
+	private static String signatureOf(final Map signatures, final String path) {
+		if (signatures == null || path == null) {
+			return "";
+		}
+		final Object value = signatures.get(path);
+		return value == null ? "" : String.valueOf(value);
+	}
+
+	private static boolean containsPath(final List changes, final String path) {
+		for (int i = 0; i < changes.size(); i++) {
+			if (path.equals(((Change) changes.get(i)).path)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void markCovered(final Set paths, final String dir) {
+		final Iterator it = paths.iterator();
+		while (it.hasNext()) {
+			if (under(String.valueOf(it.next()), dir)) {
+				it.remove();
+			}
+		}
+	}
+
+	private static boolean coveredBy(final List chosen, final String dir) {
+		for (int i = 0; i < chosen.size(); i++) {
+			final String[] pair = (String[]) chosen.get(i);
+			if (dir.equals(pair[0]) || under(dir, pair[0])) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static Set relativePaths(final Set paths, final String dir) {
+		final Set rels = new HashSet();
+		final Iterator it = paths.iterator();
+		while (it.hasNext()) {
+			final String path = String.valueOf(it.next());
+			if (under(path, dir)) {
+				rels.add(path.substring(dir.length() + 1));
+			}
+		}
+		return rels;
+	}
+
+	private static Set keysUnder(final Map map, final String dir) {
+		final Set keys = new HashSet();
+		if (map == null) {
+			return keys;
+		}
+		final Iterator it = map.keySet().iterator();
+		while (it.hasNext()) {
+			final String path = String.valueOf(it.next());
+			if (under(path, dir)) {
+				keys.add(path);
+			}
+		}
+		return keys;
+	}
+
+	private static boolean hasPathUnder(final Map map, final String dir) {
+		return !keysUnder(map, dir).isEmpty();
+	}
+
+	private static boolean under(final String path, final String dir) {
+		return path != null && dir != null && path.startsWith(dir + "/");
+	}
+
+	private static String parentOf(final String path) {
+		if (path == null) {
+			return "";
+		}
+		final int slash = path.lastIndexOf('/');
+		return slash <= 0 ? "" : path.substring(0, slash);
+	}
+
+	private static String fileNameOf(final String path) {
+		final int slash = path == null ? -1 : path.lastIndexOf('/');
+		return slash >= 0 ? path.substring(slash + 1) : String.valueOf(path);
 	}
 
 	public static void remember(final File root) {
@@ -152,6 +656,18 @@ public final class TwigmarkSyncSnapshot {
 			return "";
 		}
 		return readCommitId(store);
+	}
+
+	/** Treat the file's current size and time as already synced, without changing the commit. */
+	public static synchronized void acceptCurrent(final File root, final File file) {
+		final File store = storeFile();
+		if (store == null || root == null || file == null || !file.isFile()) {
+			return;
+		}
+		final Map map = store.isFile() ? read(store) : new HashMap();
+		final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
+		map.put(path, file.length() + ":" + file.lastModified());
+		write(map, lastCommitId());
 	}
 
 	/** Path to size:mtime for files recorded at the last sync. */

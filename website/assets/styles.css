@@ -1125,12 +1125,18 @@ kbd {
   font-size: 0.82rem;
 }
 
-.explorer-status button {
+.explorer-status button,
+.explorer-status a {
   border: 0;
   background: transparent;
   color: #355860;
   cursor: pointer;
   text-align: right;
+  text-decoration: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .explorer-mcp {
@@ -1249,6 +1255,188 @@ kbd {
 
   .explorer-tree {
     max-height: 10rem;
+    border-right: 0;
+    border-bottom: 1px solid #e6eef1;
+  }
+}
+
+.account-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+}
+
+.account-nav a {
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 240, 208, 0.28);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.account-nav a.is-active {
+  background: rgba(62, 224, 196, 0.16);
+}
+
+.file-menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 9rem;
+  padding: 0.3rem;
+  border: 1px solid #d5e0e4;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(7, 19, 28, 0.16);
+}
+
+.file-menu button {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0.4rem 0.6rem;
+  cursor: pointer;
+  color: #17303a;
+}
+
+.file-menu button:hover {
+  background: #eef8f6;
+}
+
+.history-files-pane {
+  flex: 1;
+  min-width: 0;
+}
+
+.history-files-pane h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+
+.audit-list {
+  width: 22rem;
+  border-right: 1px solid #e6eef1;
+}
+
+.audit-detail {
+  flex: 1;
+  min-height: 16rem;
+  margin: 0;
+  padding: 0.6rem 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #17303a;
+}
+
+.history-files button:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.version-card,
+.account-panel {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: 16px;
+  background: #fff;
+  color: #17303a;
+}
+
+.version-card header,
+.history-layout {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.history-layout {
+  align-items: stretch;
+}
+
+.history-commits,
+.history-files,
+.audit-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 28rem;
+  overflow: auto;
+}
+
+.history-commits {
+  width: 18rem;
+  border-right: 1px solid #e6eef1;
+}
+
+.history-commits button,
+.history-files button,
+.audit-list button {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0.55rem 0.7rem;
+  cursor: pointer;
+  color: #17303a;
+}
+
+.history-commits button.is-active,
+.audit-list button.is-active {
+  background: #eef8f6;
+}
+
+.version-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.version-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid #e6eef1;
+}
+
+.version-list li > div:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.version-list li > div:last-child {
+  flex: none;
+}
+
+.account-panel label {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.6rem 0;
+}
+
+.account-panel input,
+.account-panel textarea {
+  min-height: 2.4rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #d5e0e4;
+  border-radius: 8px;
+  font: inherit;
+}
+
+@media (max-width: 800px) {
+  .history-layout {
+    flex-direction: column;
+  }
+
+  .history-commits,
+  .audit-list {
+    width: auto;
     border-right: 0;
     border-bottom: 1px solid #e6eef1;
   }

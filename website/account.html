@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./assets/styles.css?v=20261217f" />
+    <link rel="stylesheet" href="./assets/styles.css?v=20261222d" />
   </head>
   <body class="page account-page">
     <div class="atmosphere atmosphere-soft" aria-hidden="true">
@@ -45,6 +45,12 @@
         </div>
         <button id="logout" class="btn account-logout" type="button" hidden>退出</button>
       </header>
+      <nav id="account-nav" class="account-nav" hidden>
+        <a class="is-active" href="./account.html">文件</a>
+        <a href="./history.html">版本记录</a>
+        <a href="./account-mcp.html">MCP</a>
+        <a href="./settings.html">账号设置</a>
+      </nav>
 
       <section id="login-card" class="auth-card" hidden>
         <form id="login-form" class="auth-form" novalidate>
@@ -74,7 +80,6 @@
             <input id="upload-file" type="file" hidden multiple />
           </label>
           <button id="reload" class="btn" type="button">刷新</button>
-          <button id="toggle-mcp" class="btn" type="button" aria-pressed="false">MCP</button>
         </div>
         <p id="work-status" class="auth-status" role="status"></p>
         <div class="explorer-body">
@@ -92,32 +97,20 @@
               <tbody id="file-rows"></tbody>
             </table>
           </div>
-          <aside id="mcp-pane" class="explorer-mcp" hidden>
-            <h2>网站 MCP</h2>
-            <p>把这个地址填进客户端。这里管的是已经同步上来的资料库。桌面里正打开的导图，仍用本机 Twigmark。</p>
-            <label class="mcp-field">
-              <span>地址</span>
-              <input id="mcp-url" type="text" readonly />
-            </label>
-            <h3>账号密码</h3>
-            <p>请求头用 Basic，内容是「用户名:密码」。和登录本页是同一组。</p>
-            <h3>令牌</h3>
-            <p>请求头用 Bearer。下面创建的令牌一直有效，直到作废。登录会话大约 30 天后过期。</p>
-            <form id="token-form" class="mcp-create">
-              <input id="token-name" type="text" maxlength="40" placeholder="名称，例如 Cursor" />
-              <button class="btn btn-primary" type="submit">创建令牌</button>
-            </form>
-            <div id="token-once" class="mcp-once" hidden></div>
-            <pre id="mcp-config" class="mcp-config"></pre>
-            <h3>已有令牌</h3>
-            <ul id="token-list" class="mcp-tokens"></ul>
-          </aside>
         </div>
         <footer class="explorer-status">
           <span id="file-count"></span>
-          <button id="history-toggle" type="button"></button>
+          <a id="history-toggle" href="./history.html"></a>
         </footer>
-        <ul id="history" class="account-history" hidden></ul>
+      </section>
+      <div id="file-menu" class="file-menu" hidden></div>
+      <section id="version-card" class="version-card" hidden>
+        <header>
+          <h2 id="version-title">文件版本</h2>
+          <button id="version-close" class="btn" type="button">关闭</button>
+        </header>
+        <p id="version-status" class="auth-status" role="status"></p>
+        <ul id="version-list" class="version-list"></ul>
       </section>
     </main>
 
@@ -129,6 +122,7 @@
       <p class="footnote">文件和同步记录保存在你的 Twigmark 账号下</p>
     </footer>
 
-    <script src="./assets/account.js?v=20261217d" defer></script>
+    <script src="./assets/account-common.js?v=20261222d" defer></script>
+    <script src="./assets/account.js?v=20261222d" defer></script>
   </body>
 </html>

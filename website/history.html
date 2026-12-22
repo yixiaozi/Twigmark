@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>版本记录 — Twigmark</title>
+    <meta name="description" content="查看 Twigmark 账号的同步提交和每次修改的文件。" />
+    <meta name="theme-color" content="#07131c" />
+    <link rel="icon" href="./assets/twigmark.png" type="image/png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./assets/styles.css?v=20261222d" />
+  </head>
+  <body class="page account-page">
+    <div class="atmosphere atmosphere-soft" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+    </div>
+
+    <header class="top">
+      <a class="brand-lockup" href="./">
+        <img src="./assets/twigmark.png" width="40" height="40" alt="" />
+        <span>Twigmark</span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="./features.html">功能</a>
+        <a href="./about.html">介绍</a>
+        <a href="./changelog.html">更新</a>
+        <a class="is-active" href="./account.html">账号</a>
+        <a href="./register.html">注册</a>
+        <a href="https://github.com/yixiaozi/Twigmark" rel="noopener">源码</a>
+      </nav>
+    </header>
+
+    <main class="page-main account-main">
+      <header class="account-head">
+        <div>
+          <p class="eyebrow">Account</p>
+          <h1>版本记录</h1>
+          <p id="who" class="account-who"></p>
+        </div>
+        <button id="logout" class="btn account-logout" type="button" hidden>退出</button>
+      </header>
+      <nav id="account-nav" class="account-nav" hidden>
+        <a href="./account.html">文件</a>
+        <a class="is-active" href="./history.html">版本记录</a>
+        <a href="./account-mcp.html">MCP</a>
+        <a href="./settings.html">账号设置</a>
+      </nav>
+
+      <section id="login-card" class="auth-card" hidden>
+        <form id="login-form" class="auth-form" novalidate>
+          <label>
+            <span>用户名或邮箱</span>
+            <input id="login-user" name="username" type="text" autocomplete="username" required />
+          </label>
+          <label>
+            <span>密码</span>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+          </label>
+          <button class="btn btn-primary" type="submit">登录</button>
+          <p class="auth-status">还没有账号？<a href="./register.html">去注册</a></p>
+          <p id="login-status" class="auth-status" role="status"></p>
+        </form>
+      </section>
+
+      <section id="session-card" class="account-panel" hidden>
+        <p id="work-status" class="auth-status" role="status"></p>
+        <div class="history-layout">
+          <ul id="commit-list" class="history-commits"></ul>
+          <div class="history-files-pane">
+            <h2 id="change-title">选择左侧的一次提交</h2>
+            <ul id="change-list" class="history-files"></ul>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="footer-brand">
+        <img src="./assets/twigmark.png" width="28" height="28" alt="" />
+        <strong>Twigmark</strong>
+      </div>
+      <p class="footnote">每一次同步都会留下一条版本记录</p>
+    </footer>
+
+    <script src="./assets/account-common.js?v=20261222d" defer></script>
+    <script src="./assets/history.js?v=20261222e" defer></script>
+  </body>
+</html>

@@ -204,7 +204,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 						}
 					};
 					final TwigmarkAuthClient.SyncResult merged = client.mergePull(root, progress);
-					delta = TwigmarkSyncSnapshot.compare(root);
+					delta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
 					serverCommitId = merged.commitId == null ? TwigmarkSyncSnapshot.lastCommitId() : merged.commitId;
 					serverKnown = true;
 					readServerVersion(client);
@@ -236,7 +236,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 					if (delta.changed > 0) {
 						pushed = client.pushCommit(root, notes[0], progress);
 						TwigmarkSyncSnapshot.remember(root, pushed.commitId);
-						delta = TwigmarkSyncSnapshot.compare(root);
+						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
 						serverCommitId = pushed.commitId == null ? "" : pushed.commitId;
 						readServerVersion(client);
 					}
@@ -318,6 +318,9 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			public void run() {
 				try {
 					delta = TwigmarkSyncSnapshot.compare(root);
+					if (TwigmarkAuthClient.isSignedIn()) {
+						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, delta);
+					}
 					compareError = null;
 				}
 				catch (Exception ex) {
@@ -353,6 +356,9 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 				boolean auto = false;
 				try {
 					delta = TwigmarkSyncSnapshot.compare(root);
+					if (TwigmarkAuthClient.isSignedIn()) {
+						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, delta);
+					}
 					compareError = null;
 					serverKnown = false;
 					serverCommitId = "";
@@ -417,14 +423,16 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			showStatus(TextUtils.getText("ribbon.sync.unknown"));
 			return;
 		}
-		if (serverAhead && delta.changed > 0) {
-			showStatus(TextUtils.format("ribbon.sync.server_and_local", Integer.valueOf(delta.changed)));
+		final int[] pending = pendingCounts(delta);
+		final boolean localPending = pending[0] + pending[1] > 0;
+		if (serverAhead && localPending) {
+			showStatus(pendingStatus(true, pending[0], pending[1]));
 		}
 		else if (serverAhead) {
 			showStatus(TextUtils.getText("ribbon.sync.server_ahead"));
 		}
-		else if (delta.changed > 0) {
-			showStatus(TextUtils.format("ribbon.sync.local_only", Integer.valueOf(delta.changed)));
+		else if (localPending) {
+			showStatus(pendingStatus(false, pending[0], pending[1]));
 		}
 		else if (serverKnown) {
 			showStatus(TextUtils.getText("ribbon.sync.in_sync"));
@@ -575,6 +583,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		}
 		applyStats(files, new int[] { -3, 0, 0 });
 		filesPopup.setNodeCounts(null);
+		scheduleNodeStats();
 	}
 
 	private void scheduleNodeStats() {
@@ -601,6 +610,25 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		}, "twigmark-diff-stats").start();
 	}
 
+	private static String pendingStatus(final boolean serverAhead, final int maps, final int files) {
+		if (maps > 0 && files > 0) {
+			return TextUtils.format(serverAhead ? "ribbon.sync.server_and_local" : "ribbon.sync.local_only",
+			        Integer.valueOf(maps), Integer.valueOf(files));
+		}
+		if (maps > 0) {
+			return TextUtils.format(serverAhead ? "ribbon.sync.server_maps" : "ribbon.sync.local_maps",
+			        Integer.valueOf(maps));
+		}
+		return TextUtils.format(serverAhead ? "ribbon.sync.server_files" : "ribbon.sync.local_files",
+		        Integer.valueOf(files));
+	}
+
+	/** Mind maps, then other files. Config changes are left out. */
+	private static int[] pendingCounts(final TwigmarkSyncSnapshot.Delta snapshot) {
+		final int[] files = fileCounts(snapshot);
+		return new int[] { files[3] + files[4] + files[5], files[0] + files[1] + files[2] };
+	}
+
 	private static int[] fileCounts(final TwigmarkSyncSnapshot.Delta snapshot) {
 		int added = 0;
 		int deleted = 0;
@@ -614,37 +642,37 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		for (int i = 0; i < snapshot.changes.size(); i++) {
 			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) snapshot.changes.get(i);
 			final boolean config = UncommittedFilesPopup.isConfigPath(change.path);
-			final boolean mindMap = !config && change.path.toLowerCase().endsWith(".mm");
+			final boolean mindMap = !config && !change.directory && change.path.toLowerCase().endsWith(".mm");
 			if ("新增".equals(change.kind)) {
 				if (config) {
 					configAdded++;
 				}
+				else if (mindMap) {
+					mapsAdded++;
+				}
 				else {
 					added++;
-				}
-				if (mindMap) {
-					mapsAdded++;
 				}
 			}
 			else if ("删除".equals(change.kind)) {
 				if (config) {
 					configDeleted++;
 				}
+				else if (mindMap) {
+					mapsDeleted++;
+				}
 				else {
 					deleted++;
-				}
-				if (mindMap) {
-					mapsDeleted++;
 				}
 			}
 			else if (config) {
 				configModified++;
 			}
+			else if (mindMap) {
+				mapsModified++;
+			}
 			else {
 				modified++;
-				if (mindMap) {
-					mapsModified++;
-				}
 			}
 		}
 		return new int[] { added, deleted, modified, mapsAdded, mapsDeleted, mapsModified,
@@ -664,12 +692,13 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			final TwigmarkAuthClient client = new TwigmarkAuthClient();
 			for (int i = 0; i < snapshot.changes.size() && seen < 40; i++) {
 				final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) snapshot.changes.get(i);
-				if (!change.path.toLowerCase().endsWith(".mm")) {
+				if (change.directory || !change.path.toLowerCase().endsWith(".mm")) {
 					continue;
 				}
 				seen++;
 				final File local = root == null ? null : new File(root, change.path.replace('/', File.separatorChar));
-				final File server = "新增".equals(change.kind) ? null : client.materializeCommitted(change.path);
+				final String basePath = change.fromPath.length() > 0 ? change.fromPath : change.path;
+				final File server = "新增".equals(change.kind) ? null : baseCopy(client, basePath);
 				final File right = local != null && local.isFile() ? local : null;
 				final int[] count = MindMapCompareDialog.countNodeChanges(server, right);
 				if (count[0] < 0) {
@@ -686,6 +715,17 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			return new NodeStats(new int[] { -1, -1, -1 }, byPath);
 		}
 		return new NodeStats(new int[] { added, deleted, modified }, byPath);
+	}
+
+	private static File baseCopy(final TwigmarkAuthClient client, final String path) throws Exception {
+		final String hash = TwigmarkSyncSnapshot.baseHash(TwigmarkSyncSnapshot.lastCommitId(), path);
+		if (hash == null || hash.length() == 0) {
+			return client.materializeCommitted(path);
+		}
+		final File tmp = File.createTempFile("twigmark-base-", ".mm");
+		tmp.deleteOnExit();
+		client.saveBlob(hash, tmp);
+		return tmp;
 	}
 
 	private static final class NodeStats {
@@ -731,6 +771,10 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		}
 		if ("commit".equals(stage)) {
 			return TextUtils.getText("ProductSettingsAction.account.sync_progress_commit");
+		}
+		if ("check".equals(stage)) {
+			return TextUtils.format("ProductSettingsAction.account.sync_progress_check", Integer.valueOf(done),
+			        Integer.valueOf(total), name);
 		}
 		if ("download".equals(stage)) {
 			return TextUtils.format("ProductSettingsAction.account.sync_progress_download", Integer.valueOf(done),

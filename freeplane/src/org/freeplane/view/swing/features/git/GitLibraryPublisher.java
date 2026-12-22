@@ -140,7 +140,8 @@ public final class GitLibraryPublisher {
 		if (bestHash.length() == 0) {
 			return null;
 		}
-		final GitCommand.Result show = GitCommand.run(repo, "show", "--name-status", "--format=%B", "-n", "1", bestHash);
+		final GitCommand.Result show = GitCommand.run(repo, "show", "--name-status", "-M", "--format=%B", "-n", "1",
+		        bestHash);
 		final List files = new ArrayList();
 		final StringBuilder body = new StringBuilder();
 		boolean filesStarted = false;
@@ -149,6 +150,16 @@ public final class GitLibraryPublisher {
 				final String line = (String) show.output.get(i);
 				if (line == null) {
 					continue;
+				}
+				if (line.length() > 2 && line.charAt(0) == 'R') {
+					final int first = line.indexOf('\t');
+					final int second = first < 0 ? -1 : line.indexOf('\t', first + 1);
+					if (first > 0 && second > first) {
+						filesStarted = true;
+						files.add("更名\t" + line.substring(first + 1, second).trim() + "\t"
+						        + line.substring(second + 1).trim());
+						continue;
+					}
 				}
 				if (line.length() > 2 && line.charAt(1) == '\t'
 				        && "AMDTRCU".indexOf(line.charAt(0)) >= 0) {

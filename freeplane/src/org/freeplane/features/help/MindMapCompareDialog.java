@@ -40,9 +40,6 @@ import javax.swing.event.ListSelectionEvent;
 import javax.swing.event.ListSelectionListener;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-
 import org.freeplane.features.map.MapModel;
 import org.freeplane.features.map.NodeModel;
 import org.freeplane.features.mode.Controller;
@@ -1197,14 +1194,7 @@ public final class MindMapCompareDialog extends JDialog {
 	}
 
 	private static Map readMap(final File file) throws Exception {
-		final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-		try {
-			factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-		}
-		catch (Exception ignored) {
-		}
-		final DocumentBuilder builder = factory.newDocumentBuilder();
-		final Element root = builder.parse(file).getDocumentElement();
+		final Element root = MindMapXml.parse(file).getDocumentElement();
 		final Map nodes = new HashMap();
 		final Node child = firstElement(root, "node");
 		if (child instanceof Element) {

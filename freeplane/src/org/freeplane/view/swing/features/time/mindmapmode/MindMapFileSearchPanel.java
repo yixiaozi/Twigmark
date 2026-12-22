@@ -36,7 +36,6 @@ import javax.swing.border.Border;
 
 import org.freeplane.core.ui.theme.DocearUiTheme;
 import org.freeplane.core.util.LogUtils;
-import org.freeplane.core.util.MindMapDataRootResolver;
 import org.freeplane.core.util.SideTabMetricKeys;
 import org.freeplane.core.util.SideTabMetricRegistry;
 import org.freeplane.core.util.WorkspaceSearchFileMenuBridge;
@@ -55,6 +54,8 @@ public class MindMapFileSearchPanel extends JPanel {
 	
 	private final List<File> allMindMapFiles = new CopyOnWriteArrayList<File>();
 	private volatile int searchGeneration = 0;
+	private volatile boolean refreshRunning = false;
+	private static final long RESCAN_MAX_AGE_MS = 8000L;
 	
 	public static class FileResult {
 		final File file;
@@ -222,31 +223,35 @@ public class MindMapFileSearchPanel extends JPanel {
 	}
 	
 	public void refresh() {
+		if (refreshRunning) {
+			return;
+		}
+		refreshRunning = true;
 		statusLabel.setText("刷新中...");
 		new Thread(new Runnable() {
 			public void run() {
-				List<File> newFiles = WorkspaceSideTabScanCache.getMindMapFilesSnapshot();
-				if (newFiles == null) {
-					newFiles = new ArrayList<File>();
-					MindMapDataRootResolver.collectMindmapFiles(newFiles);
-					Collections.sort(newFiles, new Comparator<File>() {
-						public int compare(File a, File b) {
-							return Long.compare(b.lastModified(), a.lastModified());
-						}
-					});
+				List<File> scanned = null;
+				try {
+					scanned = WorkspaceSideTabScanCache.rescanMindMapFiles();
 				}
-				final List<File> finalFiles = newFiles;
+				catch (final Exception e) {
+					LogUtils.warn(e);
+				}
+				final List<File> finalFiles = scanned == null ? new ArrayList<File>() : scanned;
 				SwingUtilities.invokeLater(new Runnable() {
 					public void run() {
 						allMindMapFiles.clear();
 						allMindMapFiles.addAll(finalFiles);
+						refreshRunning = false;
 						performSearch();
 						SideTabMetricRegistry.set(SideTabMetricKeys.LEFT_MINDMAP, allMindMapFiles.size());
-						statusLabel.setText("就绪 (共 " + allMindMapFiles.size() + " 个文件)");
+						if (searchField.getText().trim().isEmpty()) {
+							statusLabel.setText("就绪 (共 " + allMindMapFiles.size() + " 个文件)");
+						}
 					}
 				});
 			}
-		}).start();
+		}, "MindMapFileSearchRefresh").start();
 	}
 	
 	private void collectMindMapFiles(File dir) {
@@ -270,6 +275,16 @@ public class MindMapFileSearchPanel extends JPanel {
 	private void performSearch() {
 		final String query = searchField.getText().trim().toLowerCase();
 		final int generation = ++searchGeneration;
+		
+		if (!query.isEmpty() && !refreshRunning
+		        && WorkspaceSideTabScanCache.isMindMapScanStale(RESCAN_MAX_AGE_MS)) {
+			SwingUtilities.invokeLater(new Runnable() {
+				public void run() {
+					refresh();
+				}
+			});
+			return;
+		}
 		
 		if (query.isEmpty()) {
 			SwingUtilities.invokeLater(new Runnable() {

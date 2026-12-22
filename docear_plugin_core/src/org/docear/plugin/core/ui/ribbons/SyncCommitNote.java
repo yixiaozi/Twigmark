@@ -109,8 +109,12 @@ final class SyncCommitNote {
 		}
 		final List maps = new ArrayList();
 		for (int i = 0; i < changes.size() && maps.size() < 4; i++) {
-			final String line = labelOf(changes.get(i));
-			final String path = pathOf(changes.get(i));
+			final Object item = changes.get(i);
+			final String path = pathOf(item);
+			if (item instanceof org.docear.plugin.core.auth.TwigmarkSyncSnapshot.Change
+			        && ((org.docear.plugin.core.auth.TwigmarkSyncSnapshot.Change) item).directory) {
+				continue;
+			}
 			if (!path.toLowerCase().endsWith(".mm")) {
 				continue;
 			}
@@ -136,7 +140,14 @@ final class SyncCommitNote {
 					if (client == null) {
 						client = new TwigmarkAuthClient();
 					}
-					past = client.materializeCommitted(path);
+					String committedPath = path;
+					if (item instanceof org.docear.plugin.core.auth.TwigmarkSyncSnapshot.Change) {
+						final String from = ((org.docear.plugin.core.auth.TwigmarkSyncSnapshot.Change) item).fromPath;
+						if (from.length() > 0) {
+							committedPath = from;
+						}
+					}
+					past = client.materializeCommitted(committedPath);
 				}
 				final File right = local.isFile() ? local : null;
 				final File left = line.indexOf("删除") >= 0 ? past : line.indexOf("新增") >= 0 ? null : past;

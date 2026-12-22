@@ -12,6 +12,10 @@ Endpoints:
   DELETE /api/files/<rel>  delete remote file
   GET  /api/sync/head      current commit (Git-like HEAD)
   GET  /api/sync/history   recent commits
+  GET  /api/sync/file-versions  versions of one path (?path=&limit=)
+  GET  /api/sync/changes   files changed in one commit (?commit=)
+  POST /api/sync/restore   {path, commitId} restore a file from that commit
+  POST /api/account/password  {currentPassword, newPassword}
   GET  /api/sync/tree      paginated path→blob listing (?commit=&limit=&cursor=)
   POST /api/sync/blobs/check  {hashes:[...]} → {missing:[...]}
   PUT  /api/sync/blob/<sha256>  upload content-addressed blob
@@ -256,6 +260,29 @@ def register_user(username: str, email: str, password: str) -> dict[str, Any]:
         finally:
             conn.close()
     return _user_public(row)
+
+
+def change_password(user_id: str, current: str, new_password: str) -> None:
+    current = current or ""
+    new_password = new_password or ""
+    if len(new_password) < 8:
+        raise ApiError(400, "weak_password", "密码至少 8 位")
+    if len(new_password) > 128:
+        raise ApiError(400, "weak_password", "密码过长")
+    with _DB_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if row is None or not _verify_password(current, row["password_salt"], row["password_hash"]):
+                raise ApiError(400, "bad_password", "当前密码不正确")
+            salt, pwd_hash = _hash_password(new_password)
+            conn.execute(
+                "UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?",
+                (salt, pwd_hash, user_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def authenticate_user(identifier: str, password: str) -> dict[str, Any]:
@@ -879,6 +906,33 @@ class AuthHandler(BaseHTTPRequestHandler):
                         conn.close()
                 self._send(200, {"ok": True, "head": head, "commitCount": commit_count})
                 return
+            if path_norm == "/api/sync/file-versions":
+                user = resolve_session(self._bearer())
+                qs = sync_store.parse_query(self.path)
+                rel = _normalize_rel_path((qs.get("path") or [""])[0])
+                limit = int((qs.get("limit") or ["40"])[0])
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        versions = sync_store.list_file_versions(conn, user["id"], rel, limit)
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, "path": rel, "versions": versions})
+                return
+            if path_norm == "/api/sync/changes":
+                user = resolve_session(self._bearer())
+                qs = sync_store.parse_query(self.path)
+                commit_id = (qs.get("commit") or [""])[0]
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        changes = sync_store.commit_changes(conn, user["id"], commit_id, BLOBS_ROOT)
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, **changes})
+                return
             if path_norm == "/api/sync/history":
                 user = resolve_session(self._bearer())
                 qs = sync_store.parse_query(self.path)
@@ -1006,6 +1060,32 @@ class AuthHandler(BaseHTTPRequestHandler):
                 user = resolve_session(self._bearer())
                 created = create_mcp_token(user["id"], str(data.get("name") or ""))
                 self._send(201, {"ok": True, **created})
+                return
+            if path == "/api/account/password":
+                user = resolve_session(self._bearer())
+                change_password(
+                    user["id"],
+                    str(data.get("currentPassword") or ""),
+                    str(data.get("newPassword") or ""),
+                )
+                self._send(200, {"ok": True})
+                return
+            if path == "/api/sync/restore":
+                user = resolve_session(self._bearer())
+                rel = _normalize_rel_path(str(data.get("path") or ""))
+                commit_id = str(data.get("commitId") or "")
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        digest = sync_store.file_blob_at(conn, user["id"], commit_id, rel)
+                        if not digest:
+                            raise ApiError(404, "not_found", "这一版没有这个文件")
+                        content = sync_store.get_blob_bytes(conn, BLOBS_ROOT, user["id"], digest)
+                    finally:
+                        conn.close()
+                commit = change_account_file(user["id"], rel, content, "website restore " + rel)
+                self._send(200, {"ok": True, "commit": commit})
                 return
             if path == "/api/sync/blobs/check":
                 user = resolve_session(self._bearer())

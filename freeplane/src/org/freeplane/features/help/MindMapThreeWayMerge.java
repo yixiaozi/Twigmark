@@ -20,8 +20,6 @@ import java.util.Set;
 
 import org.freeplane.core.util.MindMapDataRootResolver;
 
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerFactory;
@@ -432,14 +430,7 @@ public final class MindMapThreeWayMerge {
 		if (file == null || !file.isFile()) {
 			return side;
 		}
-		final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-		try {
-			factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-		}
-		catch (Exception ignored) {
-		}
-		final DocumentBuilder builder = factory.newDocumentBuilder();
-		side.document = builder.parse(file);
+		side.document = MindMapXml.parse(file);
 		final Element root = firstNode(side.document.getDocumentElement());
 		if (root != null) {
 			side.rootId = walk(root, "", side.nodes);

@@ -1,95 +1,32 @@
 (function () {
-  var TOKEN_KEY = "twigmarkToken";
   var files = [];
   var commits = [];
   var cwd = "";
   var trail = [""];
   var trailAt = 0;
   var openFolders = { "": true };
-  var token = localStorage.getItem(TOKEN_KEY) || "";
+  var account = window.TwigmarkAccount;
 
   var loginCard = document.getElementById("login-card");
   var sessionCard = document.getElementById("session-card");
-  var loginStatus = document.getElementById("login-status");
   var workStatus = document.getElementById("work-status");
-  var who = document.getElementById("who");
   var fileRows = document.getElementById("file-rows");
   var fileCount = document.getElementById("file-count");
-  var historyList = document.getElementById("history");
   var queryBox = document.getElementById("file-query");
   var crumbs = document.getElementById("crumbs");
   var tree = document.getElementById("folder-tree");
-  var mcpPane = document.getElementById("mcp-pane");
-  var mcpUrl = document.getElementById("mcp-url");
-  var mcpConfig = document.getElementById("mcp-config");
-  var tokenOnce = document.getElementById("token-once");
-  var tokenList = document.getElementById("token-list");
+  var fileMenu = document.getElementById("file-menu");
+  var versionCard = document.getElementById("version-card");
+  var versionTitle = document.getElementById("version-title");
+  var versionStatus = document.getElementById("version-status");
+  var versionList = document.getElementById("version-list");
 
-  mcpUrl.value = location.origin + "/mcp";
-
-  function setStatus(node, text, kind) {
-    node.textContent = text || "";
-    node.classList.toggle("is-ok", kind === "ok");
-    node.classList.toggle("is-error", kind === "error");
+  function setStatus(text, kind) {
+    account.setStatus(workStatus, text, kind);
   }
 
   function encodePath(rel) {
-    return String(rel)
-      .split("/")
-      .map(function (part) {
-        return encodeURIComponent(part);
-      })
-      .join("/");
-  }
-
-  function authHeaders(extra) {
-    var headers = extra || {};
-    headers.Authorization = "Bearer " + token;
-    return headers;
-  }
-
-  async function api(path, options) {
-    var response = await fetch(path, options);
-    var type = response.headers.get("content-type") || "";
-    var body = type.indexOf("application/json") >= 0 ? await response.json() : await response.arrayBuffer();
-    if (response.status === 401) {
-      localStorage.removeItem(TOKEN_KEY);
-      token = "";
-      showLogin("登录已失效，请重新登录");
-      throw new Error("unauthorized");
-    }
-    if (!response.ok) {
-      var message = body && body.message ? body.message : "请求失败 (" + response.status + ")";
-      throw new Error(message);
-    }
-    return body;
-  }
-
-  function showLogin(message) {
-    loginCard.hidden = false;
-    sessionCard.hidden = true;
-    document.getElementById("logout").hidden = true;
-    who.textContent = "";
-    setStatus(loginStatus, message || "", message ? "error" : "");
-  }
-
-  function formatSize(bytes) {
-    var n = Number(bytes) || 0;
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB";
-    return (n / (1024 * 1024)).toFixed(1) + " MB";
-  }
-
-  function formatTime(seconds) {
-    var n = Number(seconds) || 0;
-    if (!n) return "";
-    var date = new Date(n > 100000000000 ? n : n * 1000);
-    var y = date.getFullYear();
-    var m = String(date.getMonth() + 1).padStart(2, "0");
-    var d = String(date.getDate()).padStart(2, "0");
-    var hh = String(date.getHours()).padStart(2, "0");
-    var mm = String(date.getMinutes()).padStart(2, "0");
-    return y + "-" + m + "-" + d + " " + hh + ":" + mm;
+    return account.encodePath(rel);
   }
 
   function parentOf(path) {
@@ -299,17 +236,25 @@
       nameCell.appendChild(icon);
       nameCell.appendChild(label);
       var timeCell = document.createElement("td");
-      timeCell.textContent = row.kind === "file" ? formatTime(row.updatedAt) : "";
+      timeCell.textContent = row.kind === "file" ? account.formatTime(row.updatedAt) : "";
       var sizeCell = document.createElement("td");
-      sizeCell.textContent = row.kind === "folder" ? row.items + " 项" : formatSize(row.size);
+      sizeCell.textContent = row.kind === "folder" ? row.items + " 项" : account.formatSize(row.size);
       var actionCell = document.createElement("td");
       if (row.kind === "file") {
-        actionCell.appendChild(actionButton("下载", function () {
-          downloadFile(row.path);
-        }));
-        actionCell.appendChild(actionButton("删除", function () {
-          deleteFile(row.path);
-        }));
+        actionCell.appendChild(
+          actionButton("下载", function () {
+            downloadFile(row.path);
+          })
+        );
+        actionCell.appendChild(
+          actionButton("删除", function () {
+            deleteFile(row.path);
+          })
+        );
+        tr.addEventListener("contextmenu", function (event) {
+          event.preventDefault();
+          showFileMenu(event.clientX, event.clientY, row.path);
+        });
       }
       tr.appendChild(nameCell);
       tr.appendChild(timeCell);
@@ -344,6 +289,34 @@
     return button;
   }
 
+  function hideFileMenu() {
+    fileMenu.hidden = true;
+    fileMenu.innerHTML = "";
+  }
+
+  function showFileMenu(x, y, path) {
+    fileMenu.innerHTML = "";
+    [
+      ["版本", function () { showVersions(path); }],
+      ["下载", function () { downloadFile(path); }],
+      ["删除", function () { deleteFile(path); }],
+    ].forEach(function (item) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = item[0];
+      button.addEventListener("click", function () {
+        hideFileMenu();
+        item[1]();
+      });
+      fileMenu.appendChild(button);
+    });
+    fileMenu.hidden = false;
+    var width = fileMenu.offsetWidth || 140;
+    var height = fileMenu.offsetHeight || 110;
+    fileMenu.style.left = Math.min(x, window.innerWidth - width - 8) + "px";
+    fileMenu.style.top = Math.min(y, window.innerHeight - height - 8) + "px";
+  }
+
   function renderHistoryLine() {
     var button = document.getElementById("history-toggle");
     if (!commits.length) {
@@ -352,29 +325,13 @@
     }
     var latest = commits[0];
     button.textContent =
-      formatTime(latest.createdAt) +
+      account.formatTime(latest.createdAt) +
       "  " +
       (latest.message || "提交") +
       "  " +
       (latest.entryCount || 0) +
       " 个文件  " +
       String(latest.id || "").slice(0, 8);
-  }
-
-  function renderHistory() {
-    historyList.innerHTML = "";
-    commits.forEach(function (commit) {
-      var li = document.createElement("li");
-      li.textContent =
-        formatTime(commit.createdAt) +
-        "  " +
-        (commit.message || "提交") +
-        "  " +
-        (commit.entryCount || 0) +
-        " 个文件  " +
-        String(commit.id || "").slice(0, 8);
-      historyList.appendChild(li);
-    });
   }
 
   function render() {
@@ -386,118 +343,22 @@
     document.getElementById("nav-up").disabled = !cwd || !!(queryBox.value || "").trim();
   }
 
-  function defaultConfig(secret) {
-    return (
-      '{\n  "mcpServers": {\n    "twigmark": {\n      "url": "' +
-      mcpUrl.value +
-      '",\n      "headers": {\n        "Authorization": "Bearer ' +
-      (secret || "这里粘贴令牌") +
-      '"\n      }\n    }\n  }\n}'
-    );
-  }
-
-  function renderTokens(tokens, fresh) {
-    tokenList.innerHTML = "";
-    if (!tokens.length) {
-      var empty = document.createElement("li");
-      empty.textContent = "还没有长期令牌。";
-      tokenList.appendChild(empty);
-    }
-    tokens.forEach(function (item) {
-      var li = document.createElement("li");
-      var text = document.createElement("span");
-      text.textContent =
-        item.name +
-        " · 创建于 " +
-        formatTime(item.createdAt) +
-        (item.lastUsedAt ? " · 最近使用 " + formatTime(item.lastUsedAt) : " · 还没用过");
-      var revoke = actionButton("作废", function () {
-        revokeToken(item.id, item.name);
-      });
-      li.appendChild(text);
-      li.appendChild(revoke);
-      tokenList.appendChild(li);
-    });
-    if (fresh) {
-      tokenOnce.hidden = false;
-      tokenOnce.innerHTML = "";
-      var title = document.createElement("strong");
-      title.textContent = "这枚令牌只显示这一次，请立刻复制。";
-      var code = document.createElement("code");
-      code.textContent = fresh;
-      var copy = actionButton("复制令牌", function () {
-        copyText(fresh);
-      });
-      tokenOnce.appendChild(title);
-      tokenOnce.appendChild(code);
-      tokenOnce.appendChild(copy);
-      mcpConfig.textContent = defaultConfig(fresh);
-    }
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        function () {
-          setStatus(workStatus, "已复制", "ok");
-        },
-        function () {
-          setStatus(workStatus, "复制失败，请手动选择", "error");
-        }
-      );
-      return;
-    }
-    setStatus(workStatus, "浏览器不允许自动复制，请手动选择", "error");
-  }
-
-  async function loadTokens() {
-    var data = await api("/api/account/tokens", { headers: authHeaders() });
-    renderTokens(data.tokens || []);
-    if (tokenOnce.hidden) mcpConfig.textContent = defaultConfig("");
-  }
-
-  async function revokeToken(id, name) {
-    if (!window.confirm("作废令牌「" + name + "」？已经配置它的客户端会立刻连不上。")) return;
-    await api("/api/account/tokens/" + encodeURIComponent(id), { method: "DELETE", headers: authHeaders() });
-    setStatus(workStatus, "已作废", "ok");
-    await loadTokens();
-  }
-
-  async function loadSession() {
-    var me = await api("/api/auth/me", { headers: authHeaders() });
-    var user = me.user || {};
-    who.textContent = (user.username || "") + (user.email ? "  ·  " + user.email : "");
-    document.getElementById("logout").hidden = false;
-    loginCard.hidden = true;
-    sessionCard.hidden = false;
-    mcpConfig.textContent = defaultConfig("");
-    await Promise.all([loadFiles(), loadHistory(), loadTokens()]);
-    if (!window.__twigmarkAccountPoll) {
-      window.__twigmarkAccountPoll = window.setInterval(function () {
-        if (sessionCard.hidden || !localStorage.getItem("twigmarkToken")) return;
-        loadFiles().catch(function () {});
-        loadHistory().catch(function () {});
-      }, 5000);
-    }
-  }
-
   async function loadFiles() {
-    var data = await api("/api/files", { headers: authHeaders() });
+    var data = await account.api("/api/files", { headers: account.authHeaders() });
     files = data.files || [];
     render();
   }
 
   async function loadHistory() {
-    var data = await api("/api/sync/history?limit=20", { headers: authHeaders() });
+    var data = await account.api("/api/sync/history?limit=20", { headers: account.authHeaders() });
     commits = data.commits || [];
     renderHistoryLine();
-    renderHistory();
   }
 
   async function downloadFile(path) {
-    setStatus(workStatus, "正在下载 " + path, "");
+    setStatus("正在下载 " + path, "");
     try {
-      var response = await fetch("/api/files/" + encodePath(path), { headers: authHeaders() });
+      var response = await fetch("/api/files/" + encodePath(path), { headers: account.authHeaders() });
       if (!response.ok) throw new Error("下载失败");
       var blob = await response.blob();
       var link = document.createElement("a");
@@ -505,76 +366,147 @@
       link.download = path.split("/").pop() || "download";
       link.click();
       URL.revokeObjectURL(link.href);
-      setStatus(workStatus, "已开始下载", "ok");
+      setStatus("已开始下载", "ok");
     } catch (error) {
-      setStatus(workStatus, error.message || "下载失败", "error");
+      setStatus(error.message || "下载失败", "error");
+    }
+  }
+
+  async function downloadBlob(path, hash) {
+    setStatus("正在下载这一版 " + path, "");
+    try {
+      var response = await fetch("/api/sync/blob/" + encodeURIComponent(hash), {
+        headers: account.authHeaders(),
+      });
+      if (!response.ok) throw new Error("下载失败");
+      var blob = await response.blob();
+      var link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = path.split("/").pop() || "download";
+      link.click();
+      URL.revokeObjectURL(link.href);
+      setStatus("已开始下载这一版", "ok");
+    } catch (error) {
+      setStatus(error.message || "下载失败", "error");
     }
   }
 
   async function deleteFile(path) {
     if (!window.confirm("从服务器去掉这个文件？\n" + path + "\n桌面端下次拉取时，本机对应文件也会被去掉。")) return;
-    setStatus(workStatus, "正在删除…", "");
+    setStatus("正在删除…", "");
     try {
-      await api("/api/account/file/" + encodePath(path), { method: "DELETE", headers: authHeaders() });
-      setStatus(workStatus, "已删除，并写入一条同步记录", "ok");
+      await account.api("/api/account/file/" + encodePath(path), {
+        method: "DELETE",
+        headers: account.authHeaders(),
+      });
+      setStatus("已删除，并写入一条同步记录", "ok");
       await Promise.all([loadFiles(), loadHistory()]);
     } catch (error) {
-      setStatus(workStatus, error.message || "删除失败", "error");
+      setStatus(error.message || "删除失败", "error");
+    }
+  }
+
+  async function restoreVersion(path, commitId) {
+    if (!window.confirm("把 " + path + " 恢复到这一版？恢复后会写入一条新的同步记录。")) return;
+    account.setStatus(versionStatus, "正在恢复…", "");
+    try {
+      await account.api("/api/sync/restore", {
+        method: "POST",
+        headers: account.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ path: path, commitId: commitId }),
+      });
+      account.setStatus(versionStatus, "已恢复，并写入一条同步记录", "ok");
+      setStatus("已恢复 " + path, "ok");
+      await Promise.all([loadFiles(), loadHistory(), showVersions(path)]);
+    } catch (error) {
+      account.setStatus(versionStatus, error.message || "恢复失败", "error");
+    }
+  }
+
+  async function showVersions(path) {
+    versionCard.hidden = false;
+    versionTitle.textContent = path;
+    versionList.innerHTML = "";
+    account.setStatus(versionStatus, "正在读取版本…", "");
+    try {
+      var data = await account.api(
+        "/api/sync/file-versions?path=" + encodeURIComponent(path) + "&limit=40",
+        { headers: account.authHeaders() }
+      );
+      var versions = data.versions || [];
+      if (!versions.length) {
+        account.setStatus(versionStatus, "还没有这个文件的版本记录", "");
+        return;
+      }
+      versions.forEach(function (item) {
+        var li = document.createElement("li");
+        var text = document.createElement("div");
+        var message = String(item.message || "提交").replace(/\s+/g, " ").trim() || "提交";
+        if (message.length > 42) message = message.slice(0, 42) + "…";
+        text.textContent =
+          account.formatTime(item.createdAt) +
+          "  " +
+          message +
+          "  " +
+          (item.present ? account.formatSize(item.size) : "这一版已删除") +
+          "  " +
+          String(item.commitId || "").slice(0, 8);
+        var actions = document.createElement("div");
+        if (item.present && item.blobHash) {
+          actions.appendChild(
+            actionButton("下载", function () {
+              downloadBlob(path, item.blobHash);
+            })
+          );
+          actions.appendChild(
+            actionButton("恢复", function () {
+              restoreVersion(path, item.commitId);
+            })
+          );
+        }
+        li.appendChild(text);
+        li.appendChild(actions);
+        versionList.appendChild(li);
+      });
+      account.setStatus(versionStatus, versions.length + " 个版本", "ok");
+    } catch (error) {
+      account.setStatus(versionStatus, error.message || "读取版本失败", "error");
     }
   }
 
   async function uploadFile(file) {
     var rel = cwd ? cwd + "/" + file.name : file.name;
-    setStatus(workStatus, "正在上传 " + rel, "");
+    setStatus("正在上传 " + rel, "");
     try {
       var bytes = await file.arrayBuffer();
-      await api("/api/account/file/" + encodePath(rel), {
+      await account.api("/api/account/file/" + encodePath(rel), {
         method: "PUT",
-        headers: authHeaders({ "Content-Type": "application/octet-stream" }),
+        headers: account.authHeaders({ "Content-Type": "application/octet-stream" }),
         body: bytes,
       });
-      setStatus(workStatus, "已上传到当前文件夹，并写入一条同步记录", "ok");
+      setStatus("已上传到当前文件夹，并写入一条同步记录", "ok");
       await Promise.all([loadFiles(), loadHistory()]);
     } catch (error) {
-      setStatus(workStatus, error.message || "上传失败", "error");
+      setStatus(error.message || "上传失败", "error");
     }
   }
 
-  document.getElementById("login-form").addEventListener("submit", async function (event) {
-    event.preventDefault();
-    setStatus(loginStatus, "正在登录…", "");
-    try {
-      var response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: document.getElementById("login-user").value.trim(),
-          password: document.getElementById("login-password").value,
-        }),
-      });
-      var body = await response.json();
-      if (!response.ok) throw new Error(body.message || "登录失败");
-      token = body.token;
-      localStorage.setItem(TOKEN_KEY, token);
-      setStatus(loginStatus, "", "");
-      await loadSession();
-    } catch (error) {
-      setStatus(loginStatus, error.message || "登录失败", "error");
-    }
-  });
-
-  document.getElementById("logout").addEventListener("click", async function () {
-    try {
-      await fetch("/api/auth/logout", { method: "POST", headers: authHeaders() });
-    } catch (error) {}
-    localStorage.removeItem(TOKEN_KEY);
-    token = "";
-    showLogin("");
+  account.bindSession({
+    onReady: async function () {
+      await Promise.all([loadFiles(), loadHistory()]);
+      if (!window.__twigmarkAccountPoll) {
+        window.__twigmarkAccountPoll = window.setInterval(function () {
+          if (sessionCard.hidden || !account.token()) return;
+          loadFiles().catch(function () {});
+          loadHistory().catch(function () {});
+        }, 5000);
+      }
+    },
   });
 
   document.getElementById("reload").addEventListener("click", function () {
     Promise.all([loadFiles(), loadHistory()]).catch(function (error) {
-      setStatus(workStatus, error.message || "刷新失败", "error");
+      setStatus(error.message || "刷新失败", "error");
     });
   });
 
@@ -608,40 +540,11 @@
     event.target.value = "";
   });
 
-  document.getElementById("toggle-mcp").addEventListener("click", function () {
-    mcpPane.hidden = !mcpPane.hidden;
-    this.setAttribute("aria-pressed", mcpPane.hidden ? "false" : "true");
-    if (!mcpPane.hidden) loadTokens().catch(function () {});
+  document.getElementById("version-close").addEventListener("click", function () {
+    versionCard.hidden = true;
   });
 
-  document.getElementById("token-form").addEventListener("submit", async function (event) {
-    event.preventDefault();
-    var name = document.getElementById("token-name").value.trim() || "MCP";
-    setStatus(workStatus, "正在创建令牌…", "");
-    try {
-      var created = await api("/api/account/tokens", {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ name: name }),
-      });
-      document.getElementById("token-name").value = "";
-      var data = await api("/api/account/tokens", { headers: authHeaders() });
-      renderTokens(data.tokens || [], created.token);
-      setStatus(workStatus, "令牌已创建，只显示这一次", "ok");
-    } catch (error) {
-      setStatus(workStatus, error.message || "创建失败", "error");
-    }
-  });
-
-  document.getElementById("history-toggle").addEventListener("click", function () {
-    historyList.hidden = !historyList.hidden;
-  });
-
-  if (token) {
-    loadSession().catch(function () {
-      showLogin("无法读取账号，请重新登录");
-    });
-  } else {
-    showLogin("");
-  }
+  document.addEventListener("click", hideFileMenu);
+  document.addEventListener("scroll", hideFileMenu, true);
+  window.addEventListener("resize", hideFileMenu);
 })();

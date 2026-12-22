@@ -262,7 +262,7 @@ final class UncommittedFilesPopup {
 				final int action = hovered instanceof TwigmarkSyncSnapshot.Change ? actionAt(e.getPoint(), row) : 0;
 				list.setCursor(action == 0 ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 				if (row >= 0 && model.getElementAt(row) instanceof TwigmarkSyncSnapshot.Change) {
-					list.setToolTipText(((TwigmarkSyncSnapshot.Change) model.getElementAt(row)).path);
+					list.setToolTipText(((TwigmarkSyncSnapshot.Change) model.getElementAt(row)).label());
 				}
 				else if (row >= 0 && model.getElementAt(row) instanceof SectionHeader
 				        && ((SectionHeader) model.getElementAt(row)).collapsible) {
@@ -312,7 +312,7 @@ final class UncommittedFilesPopup {
 		filePane.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
 		body.add(filePane, BorderLayout.CENTER);
 		window.getContentPane().add(body);
-		window.setSize(680, 80);
+		window.setSize(860, 80);
 	}
 
 	void setNodeCounts(final Map counts) {
@@ -325,7 +325,8 @@ final class UncommittedFilesPopup {
 
 	private String rowName(final Object value) {
 		if (value instanceof TwigmarkSyncSnapshot.Change) {
-			return ((TwigmarkSyncSnapshot.Change) value).toString();
+			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) value;
+			return "更名".equals(change.kind) ? change.label() : change.toString();
 		}
 		if (value instanceof SectionHeader) {
 			return ((SectionHeader) value).title + "  " + ((SectionHeader) value).count;
@@ -345,7 +346,7 @@ final class UncommittedFilesPopup {
 			return "";
 		}
 		final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) value;
-		if (!change.path.toLowerCase().endsWith(".mm")) {
+		if (change.directory || !change.path.toLowerCase().endsWith(".mm")) {
 			return "";
 		}
 		if (!nodeReady) {
@@ -387,7 +388,7 @@ final class UncommittedFilesPopup {
 		}
 		final int rows = model.getSize();
 		final int height = Math.min(MAX_POPUP_HEIGHT, 24 + Math.max(rows, 1) * ROW_HEIGHT);
-		window.setSize(680, height);
+		window.setSize(860, height);
 	}
 
 	/** @return shown file count, then files left out because of {@link #LIMIT}. */
@@ -516,6 +517,22 @@ final class UncommittedFilesPopup {
 	private void openLocal(final TwigmarkSyncSnapshot.Change change) {
 		final File root = MindMapDataRootResolver.getWorkingDirectory();
 		final File local = new File(root, change.path.replace('/', File.separatorChar));
+		if (change.directory) {
+			if (!local.isDirectory()) {
+				JOptionPane.showMessageDialog(UITools.getFrame(), "本机没有这个目录：" + change.path, "打开",
+				        JOptionPane.INFORMATION_MESSAGE);
+				return;
+			}
+			hide();
+			try {
+				java.awt.Desktop.getDesktop().open(local);
+			}
+			catch (Exception ex) {
+				JOptionPane.showMessageDialog(UITools.getFrame(),
+				        ex.getMessage() == null ? "打不开这个目录" : ex.getMessage(), "打开", JOptionPane.WARNING_MESSAGE);
+			}
+			return;
+		}
 		if (!local.isFile()) {
 			JOptionPane.showMessageDialog(UITools.getFrame(), "本机没有这份文件：" + change.path, "打开",
 			        JOptionPane.INFORMATION_MESSAGE);
@@ -540,12 +557,19 @@ final class UncommittedFilesPopup {
 	private int openGeneration;
 
 	private void open(final TwigmarkSyncSnapshot.Change change) {
+		if (change.directory) {
+			JOptionPane.showMessageDialog(UITools.getFrame(),
+			        "目录从「" + change.fromPath + "」改名为「" + change.path + "」。里面的文件收成这一条，没有逐个对比。",
+			        "更名", JOptionPane.INFORMATION_MESSAGE);
+			return;
+		}
 		busy = true;
 		hideTimer.stop();
 		hide();
 		final int generation = ++openGeneration;
 		final File root = MindMapDataRootResolver.getWorkingDirectory();
 		final File local = new File(root, change.path.replace('/', File.separatorChar));
+		final String basePath = change.fromPath.length() > 0 ? change.fromPath : change.path;
 		final Frame frame = UITools.getFrame();
 		finish(frame, change, null, local, "正在读取上次同步…");
 		if (!TwigmarkAuthClient.isSignedIn()) {
@@ -558,7 +582,7 @@ final class UncommittedFilesPopup {
 				String error = null;
 				try {
 					if (!"新增".equals(change.kind)) {
-						serverCopy = new TwigmarkAuthClient().materializeCommitted(change.path);
+						serverCopy = new TwigmarkAuthClient().materializeCommitted(basePath);
 					}
 				}
 				catch (Exception ex) {

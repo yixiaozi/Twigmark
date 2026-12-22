@@ -59,6 +59,7 @@ public final class SyncFileRestore {
 		if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
 			throw new Exception("建不了目录：" + parent.getAbsolutePath());
 		}
+		final boolean hidden = isHidden(target);
 		try {
 			FileWriteUnlock.prepare(target);
 			final FileOutputStream out = new FileOutputStream(target);
@@ -67,6 +68,9 @@ public final class SyncFileRestore {
 			}
 			finally {
 				out.close();
+				if (hidden) {
+					hideAgain(target);
+				}
 			}
 		}
 		catch (Exception ex) {
@@ -113,27 +117,49 @@ public final class SyncFileRestore {
 		});
 	}
 
+	/** True when this file already has a map window. */
+	public static boolean isOpen(final File file) {
+		try {
+			return findOpen(file) != null;
+		}
+		catch (Exception ex) {
+			return false;
+		}
+	}
+
 	private static boolean closeIfOpen(final File file) throws Exception {
 		final Controller controller = Controller.getCurrentController();
 		if (controller == null || file == null || !file.isFile()) {
 			return false;
 		}
 		final IMapViewManager views = controller.getMapViewManager();
-		final String opened = views.checkIfFileIsAlreadyOpened(file.toURI().toURL());
-		if (opened == null) {
-			return false;
+		boolean closed = false;
+		// The same map can be open in more than one window. Close every window,
+		// otherwise reopening it creates a second tab named <2>.
+		for (int guard = 0; guard < 16; guard++) {
+			final String opened = views.checkIfFileIsAlreadyOpened(file.toURI().toURL());
+			if (opened == null) {
+				break;
+			}
+			views.changeToMapView(opened);
+			if (!views.close(true)) {
+				throw new Exception("这份导图正打开着，先关掉才能改文件");
+			}
+			closed = true;
 		}
-		views.changeToMapView(opened);
-		if (!views.close(true)) {
+		if (views.checkIfFileIsAlreadyOpened(file.toURI().toURL()) != null) {
 			throw new Exception("这份导图正打开着，先关掉才能改文件");
 		}
-		return true;
+		return closed;
 	}
 
 	private static void openMap(final File file) throws Exception {
 		final Controller controller = Controller.getCurrentController();
 		if (controller == null) {
 			throw new Exception("导图窗口还没准备好");
+		}
+		if (controller.getMapViewManager().checkIfFileIsAlreadyOpened(file.toURI().toURL()) != null) {
+			return;
 		}
 		controller.getModeController().getMapController().newMap(file.toURI().toURL());
 	}
@@ -173,6 +199,26 @@ public final class SyncFileRestore {
 			return relative.replace('\\', '/');
 		}
 		return file.getName();
+	}
+
+	private static boolean isHidden(final File file) {
+		if (file == null || !file.isFile()) {
+			return false;
+		}
+		try {
+			return Boolean.TRUE.equals(Files.getAttribute(file.toPath(), "dos:hidden"));
+		}
+		catch (Exception ignored) {
+			return file.isHidden();
+		}
+	}
+
+	private static void hideAgain(final File file) {
+		try {
+			Files.setAttribute(file.toPath(), "dos:hidden", Boolean.TRUE);
+		}
+		catch (Exception ignored) {
+		}
 	}
 
 	private static void runOnEdt(final Runnable action) throws Exception {

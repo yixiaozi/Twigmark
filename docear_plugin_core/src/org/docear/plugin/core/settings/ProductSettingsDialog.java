@@ -939,6 +939,10 @@ public final class ProductSettingsDialog extends JDialog {
 		else if ("commit".equals(stage)) {
 			text = TextUtils.getText("ProductSettingsAction.account.sync_progress_commit");
 		}
+		else if ("check".equals(stage)) {
+			text = TextUtils.format("ProductSettingsAction.account.sync_progress_check", Integer.valueOf(done),
+			        Integer.valueOf(total), name);
+		}
 		else if ("download".equals(stage)) {
 			text = TextUtils.format("ProductSettingsAction.account.sync_progress_download", Integer.valueOf(done),
 			        Integer.valueOf(total), name);

@@ -34,7 +34,6 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
 import org.freeplane.core.util.LogUtils;
-import org.freeplane.core.util.MindMapDataRootResolver;
 import org.freeplane.core.util.SideTabMetricKeys;
 import org.freeplane.core.util.SideTabMetricRegistry;
 import org.freeplane.core.util.WorkspaceSideTabScanCache;
@@ -142,13 +141,7 @@ public class ActivityAnalysisPanel extends JPanel {
     }
 
     private List<File> collectAllMindmapFiles() {
-        final List<File> cached = WorkspaceSideTabScanCache.getMindMapFilesSnapshot();
-        if (cached != null) {
-            return cached;
-        }
-        final List<File> files = new ArrayList<File>();
-        MindMapDataRootResolver.collectMindmapFiles(files);
-        return files;
+        return WorkspaceSideTabScanCache.rescanMindMapFiles();
     }
 
     private void collectMindmapFiles(File directory, List<File> files) {

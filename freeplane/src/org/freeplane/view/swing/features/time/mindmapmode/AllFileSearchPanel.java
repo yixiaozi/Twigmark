@@ -13,9 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -36,7 +34,6 @@ import javax.swing.border.Border;
 
 import org.freeplane.core.ui.theme.DocearUiTheme;
 import org.freeplane.core.util.LogUtils;
-import org.freeplane.core.util.MindMapDataRootResolver;
 import org.freeplane.core.util.SideTabMetricKeys;
 import org.freeplane.core.util.SideTabMetricRegistry;
 import org.freeplane.core.util.WorkspaceSearchFileMenuBridge;
@@ -52,6 +49,8 @@ public class AllFileSearchPanel extends JPanel {
 	private JLabel statusLabel = new JLabel("加载中...");
 	
 	private final List<File> allFiles = new CopyOnWriteArrayList<File>();
+	private volatile boolean refreshRunning = false;
+	private static final long RESCAN_MAX_AGE_MS = 8000L;
 	private volatile int searchGeneration = 0;
 	
 	public static class FileResult {
@@ -216,65 +215,50 @@ public class AllFileSearchPanel extends JPanel {
 	}
 	
 	public void refresh() {
+		if (refreshRunning) {
+			return;
+		}
+		refreshRunning = true;
 		statusLabel.setText("刷新中...");
 		new Thread(new Runnable() {
 			public void run() {
-				List<File> newFiles = WorkspaceSideTabScanCache.getAllFilesSnapshot();
-				if (newFiles == null) {
-					newFiles = new ArrayList<File>();
-					final Set<String> seenPaths = new HashSet<String>();
-					final File[] scanRoots = MindMapDataRootResolver.getScanRoots();
-					for (int r = 0; r < scanRoots.length; r++) {
-						if (scanRoots[r] != null && scanRoots[r].exists()) {
-							collectAllFiles(scanRoots[r], newFiles, seenPaths);
-						}
-					}
-					Collections.sort(newFiles, new Comparator<File>() {
-						public int compare(File a, File b) {
-							return Long.compare(b.lastModified(), a.lastModified());
-						}
-					});
+				List<File> scanned = null;
+				try {
+					scanned = WorkspaceSideTabScanCache.rescanAllFiles();
 				}
-				final List<File> finalFiles = newFiles;
+				catch (final Exception e) {
+					LogUtils.warn(e);
+				}
+				final List<File> finalFiles = scanned == null ? new ArrayList<File>() : scanned;
 				SwingUtilities.invokeLater(new Runnable() {
 					public void run() {
 						allFiles.clear();
 						allFiles.addAll(finalFiles);
+						refreshRunning = false;
 						performSearch();
 						SideTabMetricRegistry.set(SideTabMetricKeys.LEFT_FILES, allFiles.size());
-						statusLabel.setText("就绪 (共 " + allFiles.size() + " 个文件)");
+						if (searchField.getText().trim().isEmpty()) {
+							statusLabel.setText("就绪 (共 " + allFiles.size() + " 个文件)");
+						}
 					}
 				});
 			}
-		}).start();
-	}
-	
-	private void collectAllFiles(File dir, List<File> resultList, Set<String> seenPaths) {
-		File[] files = dir.listFiles();
-		if (files == null) {
-			return;
-		}
-		for (File file : files) {
-			if (file.isDirectory() && !file.getName().startsWith(".")) {
-				collectAllFiles(file, resultList, seenPaths);
-			} else if (file.isFile()) {
-				String key;
-				try {
-					key = file.getCanonicalPath();
-				}
-				catch (Exception e) {
-					key = file.getAbsolutePath();
-				}
-				if (seenPaths.add(key)) {
-					resultList.add(file);
-				}
-			}
-		}
+		}, "AllFileSearchRefresh").start();
 	}
 	
 	private void performSearch() {
 		final String query = searchField.getText().trim().toLowerCase();
 		final int generation = ++searchGeneration;
+		
+		if (!query.isEmpty() && !refreshRunning
+		        && WorkspaceSideTabScanCache.isAllFilesScanStale(RESCAN_MAX_AGE_MS)) {
+			SwingUtilities.invokeLater(new Runnable() {
+				public void run() {
+					refresh();
+				}
+			});
+			return;
+		}
 		
 		if (query.isEmpty()) {
 			SwingUtilities.invokeLater(new Runnable() {

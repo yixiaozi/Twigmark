@@ -19,6 +19,10 @@ public final class WorkspaceSideTabScanCache {
 	private static volatile boolean mindMapScanComplete;
 	private static volatile boolean allFilesScanComplete;
 	private static volatile boolean preloadScheduled;
+	private static volatile int mindMapScanGeneration;
+	private static volatile int allFilesScanGeneration;
+	private static volatile long mindMapScannedAt;
+	private static volatile long allFilesScannedAt;
 
 	private WorkspaceSideTabScanCache() {
 	}
@@ -100,24 +104,62 @@ public final class WorkspaceSideTabScanCache {
 		}
 		final List<File> copy = files == null ? new ArrayList<File>() : new ArrayList<File>(files);
 		synchronized (WorkspaceSideTabScanCache.class) {
+			mindMapScanGeneration++;
 			mindMapFiles = copy;
 			mindMapScanComplete = true;
+			mindMapScannedAt = System.currentTimeMillis();
 		}
 	}
 
-	/** Drop cached file lists so the next call rescans (e.g. after large imports). */
-	public static void invalidate() {
-		synchronized (WorkspaceSideTabScanCache.class) {
-			mindMapFiles = Collections.emptyList();
-			allFiles = Collections.emptyList();
-			mindMapScanComplete = false;
-			allFilesScanComplete = false;
-		}
-	}
-
-	public static List<File> getAllFilesSnapshot() {
+	/**
+	 * Walk the library again and replace the mind-map snapshot.
+	 * The side-tab 刷新 button must call this: the startup snapshot does not see
+	 * files restored or copied after the app started.
+	 */
+	public static List<File> rescanMindMapFiles() {
 		if (MindMapDataRootResolver.isLibraryBound()) {
-			final List<File> files = new ArrayList<File>();
+			return collectBoundMindMaps();
+		}
+		final int generation;
+		synchronized (WorkspaceSideTabScanCache.class) {
+			generation = ++mindMapScanGeneration;
+		}
+		final List<File> files = new ArrayList<File>();
+		try {
+			MindMapDataRootResolver.collectMindmapFiles(files);
+			sortByLastModifiedDesc(files);
+		}
+		catch (final Exception e) {
+			LogUtils.warn(e);
+			synchronized (WorkspaceSideTabScanCache.class) {
+				return mindMapScanComplete ? new ArrayList<File>(mindMapFiles) : files;
+			}
+		}
+		synchronized (WorkspaceSideTabScanCache.class) {
+			if (generation == mindMapScanGeneration) {
+				mindMapFiles = files;
+				mindMapScanComplete = true;
+				mindMapScannedAt = System.currentTimeMillis();
+				return new ArrayList<File>(mindMapFiles);
+			}
+			if (mindMapScanComplete) {
+				return new ArrayList<File>(mindMapFiles);
+			}
+			return new ArrayList<File>(files);
+		}
+	}
+
+	/** Walk the library again and replace the all-files snapshot. */
+	public static List<File> rescanAllFiles() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return collectBoundAllFiles();
+		}
+		final int generation;
+		synchronized (WorkspaceSideTabScanCache.class) {
+			generation = ++allFilesScanGeneration;
+		}
+		final List<File> files = new ArrayList<File>();
+		try {
 			final File[] scanRoots = MindMapDataRootResolver.getScanRoots();
 			for (int i = 0; i < scanRoots.length; i++) {
 				if (scanRoots[i] != null && scanRoots[i].exists()) {
@@ -125,7 +167,58 @@ public final class WorkspaceSideTabScanCache {
 				}
 			}
 			sortByLastModifiedDesc(files);
-			return files;
+		}
+		catch (final Exception e) {
+			LogUtils.warn(e);
+			synchronized (WorkspaceSideTabScanCache.class) {
+				return allFilesScanComplete ? new ArrayList<File>(allFiles) : files;
+			}
+		}
+		synchronized (WorkspaceSideTabScanCache.class) {
+			if (generation == allFilesScanGeneration) {
+				allFiles = files;
+				allFilesScanComplete = true;
+				allFilesScannedAt = System.currentTimeMillis();
+				return new ArrayList<File>(allFiles);
+			}
+			if (allFilesScanComplete) {
+				return new ArrayList<File>(allFiles);
+			}
+			return new ArrayList<File>(files);
+		}
+	}
+
+	public static boolean isMindMapScanStale(final long maxAgeMs) {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return false;
+		}
+		return !mindMapScanComplete || System.currentTimeMillis() - mindMapScannedAt > maxAgeMs;
+	}
+
+	public static boolean isAllFilesScanStale(final long maxAgeMs) {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return false;
+		}
+		return !allFilesScanComplete || System.currentTimeMillis() - allFilesScannedAt > maxAgeMs;
+	}
+
+	/** Drop cached file lists so the next call rescans (e.g. after large imports). */
+	public static void invalidate() {
+		synchronized (WorkspaceSideTabScanCache.class) {
+			mindMapScanGeneration++;
+			allFilesScanGeneration++;
+			mindMapFiles = Collections.emptyList();
+			allFiles = Collections.emptyList();
+			mindMapScanComplete = false;
+			allFilesScanComplete = false;
+			mindMapScannedAt = 0L;
+			allFilesScannedAt = 0L;
+		}
+	}
+
+	public static List<File> getAllFilesSnapshot() {
+		if (MindMapDataRootResolver.isLibraryBound()) {
+			return collectBoundAllFiles();
 		}
 		if (!allFilesScanComplete) {
 			return null;
@@ -142,20 +235,46 @@ public final class WorkspaceSideTabScanCache {
 		return files;
 	}
 
+	private static List<File> collectBoundAllFiles() {
+		final List<File> files = new ArrayList<File>();
+		final File[] scanRoots = MindMapDataRootResolver.getScanRoots();
+		for (int i = 0; i < scanRoots.length; i++) {
+			if (scanRoots[i] != null && scanRoots[i].exists()) {
+				collectAllFiles(scanRoots[i], files);
+			}
+		}
+		sortByLastModifiedDesc(files);
+		return files;
+	}
+
 	private static void preloadMindMapFiles() {
+		final int generation;
+		synchronized (WorkspaceSideTabScanCache.class) {
+			generation = ++mindMapScanGeneration;
+		}
 		try {
 			final List<File> files = new ArrayList<File>();
 			MindMapDataRootResolver.collectMindmapFiles(files);
 			sortByLastModifiedDesc(files);
 			synchronized (WorkspaceSideTabScanCache.class) {
-				mindMapFiles = files;
+				if (generation == mindMapScanGeneration) {
+					mindMapFiles = files;
+					mindMapScannedAt = System.currentTimeMillis();
+				}
 			}
 		}
 		catch (final Exception e) {
 			LogUtils.warn(e);
 		}
 		finally {
-			mindMapScanComplete = true;
+			synchronized (WorkspaceSideTabScanCache.class) {
+				if (generation == mindMapScanGeneration) {
+					mindMapScanComplete = true;
+					if (mindMapScannedAt == 0L) {
+						mindMapScannedAt = System.currentTimeMillis();
+					}
+				}
+			}
 		}
 	}
 
@@ -163,6 +282,10 @@ public final class WorkspaceSideTabScanCache {
 		if (McpHeadlessFlags.isLeanMemory()) {
 			LogUtils.info("WorkspaceSideTabScanCache: lean memory — skip all-files preload");
 			return;
+		}
+		final int generation;
+		synchronized (WorkspaceSideTabScanCache.class) {
+			generation = ++allFilesScanGeneration;
 		}
 		try {
 			final List<File> files = new ArrayList<File>();
@@ -174,14 +297,24 @@ public final class WorkspaceSideTabScanCache {
 			}
 			sortByLastModifiedDesc(files);
 			synchronized (WorkspaceSideTabScanCache.class) {
-				allFiles = files;
+				if (generation == allFilesScanGeneration) {
+					allFiles = files;
+					allFilesScannedAt = System.currentTimeMillis();
+				}
 			}
 		}
 		catch (final Exception e) {
 			LogUtils.warn(e);
 		}
 		finally {
-			allFilesScanComplete = true;
+			synchronized (WorkspaceSideTabScanCache.class) {
+				if (generation == allFilesScanGeneration) {
+					allFilesScanComplete = true;
+					if (allFilesScannedAt == 0L) {
+						allFilesScannedAt = System.currentTimeMillis();
+					}
+				}
+			}
 		}
 	}
 

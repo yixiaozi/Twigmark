@@ -722,15 +722,9 @@ public class GlobalSearchTabPanel extends JPanel {
 	private void loadCacheIfNeeded() {
 		executor.submit(new Runnable() {
 			public void run() {
-				List<File> mmFiles = WorkspaceSideTabScanCache.getMindMapFilesSnapshot();
+				List<File> mmFiles = WorkspaceSideTabScanCache.rescanMindMapFiles();
 				if (mmFiles == null) {
 					mmFiles = new ArrayList<File>();
-					final File[] scanRoots = MindMapDataRootResolver.getScanRoots();
-					for (int r = 0; r < scanRoots.length; r++) {
-						if (scanRoots[r] != null && scanRoots[r].exists()) {
-							collectMindMapFiles(scanRoots[r], mmFiles);
-						}
-					}
 				}
 				if (!mmFiles.isEmpty()) {
 					

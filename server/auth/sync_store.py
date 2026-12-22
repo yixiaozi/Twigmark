@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from typing import Any, Optional
@@ -411,6 +412,276 @@ def materialize_commit(
                 except OSError:
                     pass
     return len(wanted)
+
+
+def list_file_versions(
+    conn: sqlite3.Connection, user_id: str, path: str, limit: int = 40
+) -> list[dict[str, Any]]:
+    """Commits where this path appeared, changed, or disappeared. Newest first."""
+    limit = max(1, min(limit, 100))
+    rows = conn.execute(
+        "SELECT c.id, c.message, c.created_at, e.blob_hash, e.size "
+        "FROM sync_commits c "
+        "LEFT JOIN sync_tree_entries e ON e.commit_id = c.id AND e.path = ? "
+        "WHERE c.user_id = ? ORDER BY c.created_at DESC, c.id DESC",
+        (path, user_id),
+    ).fetchall()
+    versions: list[dict[str, Any]] = []
+    newer_hash = object()
+    for row in rows:
+        blob = row["blob_hash"]
+        if blob == newer_hash:
+            continue
+        if newer_hash is not None or blob is not None:
+            versions.append(
+                {
+                    "commitId": row["id"],
+                    "message": row["message"],
+                    "createdAt": row["created_at"],
+                    "blobHash": blob,
+                    "size": row["size"] if blob else 0,
+                    "present": blob is not None,
+                }
+            )
+        newer_hash = blob
+        if len(versions) >= limit:
+            break
+    return versions
+
+
+def file_blob_at(conn: sqlite3.Connection, user_id: str, commit_id: str, path: str) -> Optional[str]:
+    get_commit(conn, user_id, commit_id)
+    row = conn.execute(
+        "SELECT blob_hash FROM sync_tree_entries WHERE commit_id = ? AND path = ?",
+        (commit_id, path),
+    ).fetchone()
+    return None if row is None else str(row["blob_hash"])
+
+
+def commit_changes(
+    conn: sqlite3.Connection, user_id: str, commit_id: str, blobs_root: str | None = None
+) -> dict[str, Any]:
+    commit = get_commit(conn, user_id, commit_id)
+    newer = {
+        row["path"]: row["blob_hash"]
+        for row in conn.execute(
+            "SELECT path, blob_hash FROM sync_tree_entries WHERE commit_id = ?",
+            (commit_id,),
+        )
+    }
+    older: dict[str, str] = {}
+    if commit["parentId"]:
+        older = {
+            row["path"]: row["blob_hash"]
+            for row in conn.execute(
+                "SELECT path, blob_hash FROM sync_tree_entries WHERE commit_id = ?",
+                (commit["parentId"],),
+            )
+        }
+    added = []
+    modified = []
+    deleted = []
+    for path, digest in newer.items():
+        before = older.get(path)
+        if before is None:
+            added.append(path)
+        elif before != digest:
+            modified.append(path)
+    for path in older:
+        if path not in newer:
+            deleted.append(path)
+    renamed, added, deleted, modified = _fold_renames(
+        added, deleted, modified, older, newer, blobs_root, user_id
+    )
+    added.sort()
+    modified.sort()
+    deleted.sort()
+    renamed.sort(key=lambda item: (item["from"], item["to"]))
+    return {
+        "commit": commit,
+        "added": added,
+        "modified": modified,
+        "deleted": deleted,
+        "renamed": renamed,
+        "changed": len(added) + len(modified) + len(deleted) + len(renamed),
+    }
+
+
+def _fold_renames(added, deleted, modified, older, newer, blobs_root=None, user_id=None):
+    deleted_left = set(deleted)
+    added_left = set(added)
+    renamed = []
+    for old_dir, new_dir in _directory_renames(deleted_left, added_left, older, newer):
+        renamed.append({"from": old_dir, "to": new_dir, "directory": True})
+        deleted_left = {path for path in deleted_left if not path.startswith(old_dir + "/")}
+        added_left = {path for path in added_left if not path.startswith(new_dir + "/")}
+        prefix = new_dir + "/"
+        for path, digest in newer.items():
+            if not path.startswith(prefix):
+                continue
+            old_path = old_dir + path[len(new_dir):]
+            before = older.get(old_path)
+            if before is not None and before != digest and path not in modified:
+                modified.append(path)
+    _pair_file_renames(renamed, deleted_left, added_left, older, newer)
+    _pair_similar_renames(renamed, deleted_left, added_left, older, newer, blobs_root, user_id)
+    return renamed, sorted(added_left), sorted(deleted_left), modified
+
+
+def _directory_renames(deleted, added, older, newer):
+    candidates = set()
+    for path in deleted:
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        while parent:
+            candidates.add(parent)
+            parent = parent.rsplit("/", 1)[0] if "/" in parent else ""
+    chosen = []
+    for old_dir in sorted(candidates, key=len):
+        if any(old_dir == item[0] or old_dir.startswith(item[0] + "/") for item in chosen):
+            continue
+        new_dir = _matching_new_dir(old_dir, deleted, added, older, newer)
+        if new_dir:
+            chosen.append((old_dir, new_dir))
+    return chosen
+
+
+def _matching_new_dir(old_dir, deleted, added, older, newer):
+    if _has_under(newer, old_dir):
+        return None
+    old_rels = _relative_paths(deleted, old_dir)
+    if not old_rels or old_rels != _relative_paths(_keys_under(older, old_dir), old_dir):
+        return None
+    found = None
+    for path in added:
+        rel = _longest_rel(path, old_rels)
+        if rel is None:
+            continue
+        candidate = path[: -(len(rel) + 1)]
+        if not candidate or candidate == old_dir or _has_under(older, candidate):
+            continue
+        if old_rels != _relative_paths(_keys_under(newer, candidate), candidate):
+            continue
+        if old_rels != _relative_paths(added, candidate):
+            continue
+        if found is not None and found != candidate:
+            return None
+        found = candidate
+    return found
+
+
+def _pair_file_renames(renamed, deleted_left, added_left, older, newer):
+    used = set()
+    for old_path in list(deleted_left):
+        signature = older.get(old_path) or ""
+        if not signature:
+            continue
+        match = _unique_added(added_left, used, newer, signature, old_path.rsplit("/", 1)[-1])
+        if match is None:
+            match = _unique_added(added_left, used, newer, signature, None)
+        if match is None:
+            continue
+        used.add(match)
+        deleted_left.remove(old_path)
+        added_left.remove(match)
+        renamed.append({"from": old_path, "to": match, "directory": False})
+
+
+def _pair_similar_renames(renamed, deleted_left, added_left, older, newer, blobs_root, user_id):
+    if not blobs_root or not user_id:
+        return
+    used = set()
+    for old_path in list(deleted_left):
+        before = _read_blob(blobs_root, user_id, older.get(old_path))
+        match = None
+        matches = 0
+        for new_path in list(added_left):
+            if new_path in used or _ext(old_path) != _ext(new_path):
+                continue
+            after = _read_blob(blobs_root, user_id, newer.get(new_path))
+            if not _similar_rename(old_path, new_path, before, after):
+                continue
+            matches += 1
+            match = new_path
+            if matches > 1:
+                break
+        if matches != 1 or match is None:
+            continue
+        used.add(match)
+        deleted_left.remove(old_path)
+        added_left.remove(match)
+        renamed.append({"from": old_path, "to": match, "directory": False})
+
+
+def _similar_rename(old_path, new_path, before, after):
+    if not before or not after:
+        return False
+    if before == after:
+        return True
+    if not old_path.lower().endswith(".mm") or not new_path.lower().endswith(".mm"):
+        return False
+    old_ids = set(re.findall(br'ID="([^"]+)"', before))
+    new_ids = set(re.findall(br'ID="([^"]+)"', after))
+    if not old_ids or not new_ids:
+        return False
+    overlap = len(old_ids & new_ids)
+    smaller = min(len(old_ids), len(new_ids))
+    return overlap > 0 and overlap * 5 >= smaller * 3
+
+
+def _read_blob(blobs_root, user_id, digest):
+    if not digest:
+        return None
+    path = blob_path(blobs_root, user_id, digest)
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(2 * 1024 * 1024 + 1)
+    except OSError:
+        return None
+    if len(data) > 2 * 1024 * 1024:
+        return None
+    return data
+
+
+def _ext(path):
+    name = path.rsplit("/", 1)[-1].lower()
+    dot = name.rfind(".")
+    return "" if dot < 0 else name[dot:]
+
+
+def _unique_added(added, used, newer, signature, file_name):
+    found = None
+    for path in added:
+        if path in used or newer.get(path) != signature:
+            continue
+        if file_name is not None and path.rsplit("/", 1)[-1] != file_name:
+            continue
+        if found is not None:
+            return None
+        found = path
+    return found
+
+
+def _relative_paths(paths, directory):
+    prefix = directory + "/"
+    return {path[len(prefix):] for path in paths if path.startswith(prefix)}
+
+
+def _keys_under(mapping, directory):
+    prefix = directory + "/"
+    return {path for path in mapping if path.startswith(prefix)}
+
+
+def _has_under(mapping, directory):
+    prefix = directory + "/"
+    return any(path.startswith(prefix) for path in mapping)
+
+
+def _longest_rel(path, rels):
+    found = None
+    for rel in rels:
+        if path.endswith("/" + rel) and (found is None or len(rel) > len(found)):
+            found = rel
+    return found
 
 
 def parse_query(path_with_query: str) -> dict[str, list[str]]:

@@ -13,6 +13,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -23,7 +24,9 @@ import java.util.Properties;
 import java.util.Set;
 
 import org.freeplane.core.resources.ResourceController;
+import org.freeplane.core.util.FileWriteUnlock;
 import org.freeplane.core.util.MindMapDataRootResolver;
+import org.freeplane.features.help.MindMapCompareDialog;
 import org.freeplane.features.help.MindMapThreeWayMerge;
 import org.freeplane.features.help.SyncFileRestore;
 import org.freeplane.plugin.workspace.features.colors.WorkspaceStyleReload;
@@ -198,9 +201,16 @@ public final class TwigmarkAuthClient {
 				skipped++;
 				continue;
 			}
-			final String hash;
+			String hash;
+			long size = file.length();
 			try {
 				hash = sha256File(file);
+				final File unchanged = unchangedMapBlob(file, rel, hash);
+				if (unchanged != null) {
+					hash = sha256File(unchanged);
+					size = unchanged.length();
+					hashToFile.put(hash, unchanged);
+				}
 			}
 			catch (IOException ex) {
 				skipped++;
@@ -211,7 +221,7 @@ public final class TwigmarkAuthClient {
 			}
 			final StringBuilder entry = new StringBuilder();
 			entry.append("{\"path\":\"").append(jsonEscape(rel)).append("\",\"blobHash\":\"")
-			        .append(hash).append("\",\"size\":").append(file.length()).append('}');
+			        .append(hash).append("\",\"size\":").append(size).append('}');
 			entries.add(entry.toString());
 		}
 		final List hashes = new ArrayList(hashToFile.keySet());
@@ -439,8 +449,11 @@ public final class TwigmarkAuthClient {
 
 	/**
 	 * Bring the server tree down without wiping local work.
-	 * Missing files are downloaded. Files unchanged since the last snapshot take the server copy.
-	 * Files edited locally are left in place. Nothing already on disk is deleted.
+	 * Missing files are downloaded, unless that path was in the last snapshot and
+	 * the local file is gone. That absence is a local delete or move, and pulling
+	 * the server copy back would undo it. Files unchanged since the last snapshot
+	 * take the server copy. Files edited locally are left in place. Nothing already
+	 * on disk is deleted.
 	 */
 	public SyncResult mergePull(final File localRoot, final SyncProgress progress) throws IOException {
 		if (localRoot == null) {
@@ -482,17 +495,27 @@ public final class TwigmarkAuthClient {
 		boolean styleUpdated = false;
 		boolean sharedUpdated = false;
 		final TwigmarkSyncIgnore ignore = TwigmarkSyncIgnore.load(localRoot);
-		report(progress, "download", 0, remoteEntries.size(), "");
+		report(progress, "check", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
 			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)) {
 				continue;
 			}
-			if (i % 25 == 0) {
-				report(progress, "download", i, remoteEntries.size(), entry.path);
-			}
+			report(progress, "check", i + 1, remoteEntries.size(), entry.path);
 			final File target = new File(localRoot, entry.path.replace('/', File.separatorChar));
+			final boolean mindMap = entry.path.toLowerCase().endsWith(".mm");
+			if (mindMap && target.isFile()) {
+				try {
+					SyncFileRestore.saveIfOpen(target);
+				}
+				catch (Exception ignored) {
+				}
+			}
 			if (!target.isFile()) {
+				if (baseline.containsKey(entry.path)) {
+					// Moved or deleted locally after the last sync. Do not recreate the old path.
+					continue;
+				}
 				writeDownloaded(target, entry.blobHash);
 				updated.add(target);
 				downloaded++;
@@ -502,7 +525,6 @@ public final class TwigmarkAuthClient {
 				if (SharedConfigSync.isSyncedPath(entry.path)) {
 					sharedUpdated = true;
 				}
-				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
 				continue;
 			}
 			final String localHash;
@@ -517,8 +539,15 @@ public final class TwigmarkAuthClient {
 				updated.add(target);
 				continue;
 			}
+			if (mindMap && sameNodes(target, entry.blobHash)) {
+				// Nodes already match the server. Timestamp or formatting differences are not a local edit.
+				updated.add(target);
+				continue;
+			}
 			final String fingerprint = target.length() + ":" + target.lastModified();
-			if (fingerprint.equals(baseline.get(entry.path))) {
+			final boolean untouched = fingerprint.equals(baseline.get(entry.path))
+			        || (mindMap && unchangedSinceBase(target, entry.path, baseCommit));
+			if (untouched) {
 				writeDownloaded(target, entry.blobHash);
 				updated.add(target);
 				downloaded++;
@@ -528,16 +557,14 @@ public final class TwigmarkAuthClient {
 				if (SharedConfigSync.isSyncedPath(entry.path)) {
 					sharedUpdated = true;
 				}
-				report(progress, "download", downloaded, remoteEntries.size(), entry.path);
 			}
-			else if (entry.path.toLowerCase().endsWith(".mm")) {
+			else if (mindMap) {
 				if (baseHashes == null) {
 					baseHashes = baseCommit.length() == 0 ? new HashMap() : loadCommittedIndex(baseCommit);
 				}
 				final int merged = tryMergeMap(target, entry, baseCommit, baseHashes);
 				if (merged > 0) {
 					downloaded++;
-					report(progress, "download", downloaded, remoteEntries.size(), entry.path);
 				}
 				else {
 					kept++;
@@ -644,7 +671,111 @@ public final class TwigmarkAuthClient {
 		if (parent != null && !parent.exists() && !parent.mkdirs()) {
 			throw new IOException("Cannot create directory: " + parent.getAbsolutePath());
 		}
+		if (target.getName().toLowerCase().endsWith(".mm") && SyncFileRestore.isOpen(target)) {
+			try {
+				SyncFileRestore.replace(target, data);
+				return;
+			}
+			catch (Exception ex) {
+				throw new IOException(ex.getMessage() == null ? "Cannot reload the open map" : ex.getMessage());
+			}
+		}
 		writeFile(target, data);
+	}
+
+	/**
+	 * Drop mind maps whose nodes match the last synced copy. A timestamp-only
+	 * rewrite is not an uncommitted edit. Maps the server changed are left for merge.
+	 */
+	public TwigmarkSyncSnapshot.Delta dropUnchangedMaps(final File root, final TwigmarkSyncSnapshot.Delta delta) {
+		if (root == null || delta == null || delta.changes.isEmpty() || !isSignedIn()) {
+			return delta;
+		}
+		final String commitId = TwigmarkSyncSnapshot.lastCommitId();
+		final List kept = new ArrayList();
+		final List lines = new ArrayList();
+		for (int i = 0; i < delta.changes.size(); i++) {
+			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) delta.changes.get(i);
+			if (!"修改".equals(change.kind) || !change.path.toLowerCase().endsWith(".mm")) {
+				kept.add(change);
+				lines.add(change.label());
+				continue;
+			}
+			final File local = new File(root, change.path.replace('/', File.separatorChar));
+			if (unchangedSinceBase(local, change.path, commitId)) {
+				TwigmarkSyncSnapshot.acceptCurrent(root, local);
+				continue;
+			}
+			kept.add(change);
+			lines.add(change.label());
+		}
+		return new TwigmarkSyncSnapshot.Delta(delta.hasBaseline, kept.size(), lines, kept);
+	}
+
+	/** Last synced blob for a map whose nodes were not edited. Null when the local edit is real. */
+	private File unchangedMapBlob(final File local, final String path, final String localHash) {
+		if (local == null || path == null || !path.toLowerCase().endsWith(".mm")) {
+			return null;
+		}
+		final String baseHash = TwigmarkSyncSnapshot.baseHash(TwigmarkSyncSnapshot.lastCommitId(), path);
+		if (baseHash == null || baseHash.length() == 0 || baseHash.equals(localHash)) {
+			return null;
+		}
+		try {
+			SyncFileRestore.saveIfOpen(local);
+			final File base = blobFile(baseHash);
+			return sameNodes(local, base) ? base : null;
+		}
+		catch (Exception ex) {
+			return null;
+		}
+	}
+
+	private boolean unchangedSinceBase(final File local, final String path, final String commitId) {
+		if (local == null || !local.isFile() || path == null) {
+			return false;
+		}
+		final String baseHash = TwigmarkSyncSnapshot.baseHash(commitId, path);
+		if (baseHash == null || baseHash.length() == 0) {
+			return false;
+		}
+		try {
+			SyncFileRestore.saveIfOpen(local);
+			return sameNodes(local, blobFile(baseHash));
+		}
+		catch (Exception ex) {
+			return false;
+		}
+	}
+
+	private boolean sameNodes(final File local, final String blobHash) {
+		try {
+			return sameNodes(local, blobFile(blobHash));
+		}
+		catch (Exception ex) {
+			return false;
+		}
+	}
+
+	private static boolean sameNodes(final File left, final File right) {
+		final int[] count = MindMapCompareDialog.countNodeChanges(left, right);
+		return count[0] == 0 && count[1] == 0 && count[2] == 0;
+	}
+
+	private File blobFile(final String hash) throws IOException {
+		final File dir = new File(System.getProperty("java.io.tmpdir"), "twigmark-sync-blobs");
+		if (!dir.isDirectory() && !dir.mkdirs()) {
+			final File tmp = File.createTempFile("twigmark-blob-", ".mm");
+			tmp.deleteOnExit();
+			saveBlob(hash, tmp);
+			return tmp;
+		}
+		final File cached = new File(dir, hash + ".mm");
+		if (cached.isFile() && cached.length() > 0) {
+			return cached;
+		}
+		saveBlob(hash, cached);
+		return cached;
 	}
 
 	public List fetchHistory(final int limit) throws IOException {
@@ -1205,12 +1336,38 @@ public final class TwigmarkAuthClient {
 	}
 
 	private static void writeFile(final File file, final byte[] data) throws IOException {
+		final boolean hidden = isHidden(file);
+		// Windows refuses to overwrite a hidden file and reports access denied.
+		FileWriteUnlock.prepare(file);
 		final FileOutputStream out = new FileOutputStream(file);
 		try {
 			out.write(data == null ? new byte[0] : data);
 		}
 		finally {
 			out.close();
+			if (hidden) {
+				hideAgain(file);
+			}
+		}
+	}
+
+	private static boolean isHidden(final File file) {
+		if (file == null || !file.isFile()) {
+			return false;
+		}
+		try {
+			return Boolean.TRUE.equals(Files.getAttribute(file.toPath(), "dos:hidden"));
+		}
+		catch (Exception ignored) {
+			return file.isHidden();
+		}
+	}
+
+	private static void hideAgain(final File file) {
+		try {
+			Files.setAttribute(file.toPath(), "dos:hidden", Boolean.TRUE);
+		}
+		catch (Exception ignored) {
 		}
 	}
 
