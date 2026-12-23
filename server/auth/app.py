@@ -10,7 +10,7 @@ Endpoints:
   GET  /api/files/<rel>    download any file by relative path (server authoritative)
   PUT  /api/files/<rel>    upload/replace any file (creates parent dirs)
   DELETE /api/files/<rel>  delete remote file
-  GET  /api/sync/head      current commit (Git-like HEAD)
+  GET  /api/sync/head      current commit (Git-like HEAD) plus live revision
   GET  /api/sync/history   recent commits
   GET  /api/sync/file-versions  versions of one path (?path=&limit=)
   GET  /api/sync/changes   files changed in one commit (?commit=)
@@ -21,6 +21,8 @@ Endpoints:
   PUT  /api/sync/blob/<sha256>  upload content-addressed blob
   GET  /api/sync/blob/<sha256>  download blob
   POST /api/sync/commits   create commit from entries (fast-forward)
+  POST /api/sync/live      update changed paths only; bumps live revision, not the version
+  POST /api/sync/checkpoint  freeze the live tree as one new version
   POST /mcp                 MCP JSON-RPC (Bearer tm_/tmk_ or Basic username:password)
   GET  /mcp                 endpoint description
   GET/POST /api/account/tokens    list or create an MCP token
@@ -604,11 +606,17 @@ def change_account_file(user_id: str, rel: str, content: Optional[bytes], messag
             parent_id = head["id"] if head else None
             entries: list[dict[str, Any]] = []
             found = False
-            if parent_id:
-                rows = conn.execute(
-                    "SELECT path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ? ORDER BY path",
-                    (parent_id,),
-                ).fetchall()
+            sync_store.ensure_live(conn, user_id, now)
+            rows = conn.execute(
+                "SELECT path, blob_hash, size FROM sync_live_entries WHERE user_id = ? ORDER BY path",
+                (user_id,),
+            ).fetchall()
+            if rows or parent_id:
+                if not rows and parent_id:
+                    rows = conn.execute(
+                        "SELECT path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ? ORDER BY path",
+                        (parent_id,),
+                    ).fetchall()
                 for row in rows:
                     if row["path"] == safe:
                         found = True
@@ -902,9 +910,21 @@ class AuthHandler(BaseHTTPRequestHandler):
                         sync_store.ensure_sync_schema(conn)
                         head = sync_store.get_head(conn, user["id"])
                         commit_count = sync_store.count_commits(conn, user["id"])
+                        live = sync_store.live_state(conn, user["id"], _utc_now())
+                        conn.commit()
                     finally:
                         conn.close()
-                self._send(200, {"ok": True, "head": head, "commitCount": commit_count})
+                self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "head": head,
+                        "commitCount": commit_count,
+                        "revision": live["revision"],
+                        "checkpointRevision": live["checkpointRevision"],
+                        "liveUpdatedAt": live["updatedAt"],
+                    },
+                )
                 return
             if path_norm == "/api/sync/file-versions":
                 user = resolve_session(self._bearer())
@@ -949,6 +969,21 @@ class AuthHandler(BaseHTTPRequestHandler):
             if path_norm == "/api/sync/tree":
                 user = resolve_session(self._bearer())
                 qs = sync_store.parse_query(self.path)
+                if (qs.get("live") or [""])[0] in ("1", "true", "yes"):
+                    limit = int((qs.get("limit") or [str(sync_store.DEFAULT_PAGE)])[0])
+                    cursor = unquote((qs.get("cursor") or [""])[0])
+                    with _DB_LOCK:
+                        conn = _connect()
+                        try:
+                            sync_store.ensure_sync_schema(conn)
+                            page = sync_store.list_live_tree_page(
+                                conn, user["id"], _utc_now(), limit, cursor
+                            )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                    self._send(200, {"ok": True, **page})
+                    return
                 commit_id = (qs.get("commit") or [""])[0]
                 if not commit_id:
                     with _DB_LOCK:
@@ -1145,6 +1180,92 @@ class AuthHandler(BaseHTTPRequestHandler):
                     finally:
                         conn.close()
                 self._send(201, {"ok": True, "commit": commit})
+                return
+            if path == "/api/sync/live":
+                user = resolve_session(self._bearer())
+                changes = data.get("changes") or []
+                if not isinstance(changes, list):
+                    raise ApiError(400, "invalid_json", "changes 须为数组")
+                try:
+                    base_revision = int(data.get("baseRevision") or 0)
+                except (TypeError, ValueError):
+                    raise ApiError(400, "invalid_revision", "baseRevision 须为整数")
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        result = sync_store.apply_live_changes(
+                            conn,
+                            BLOBS_ROOT,
+                            user["id"],
+                            base_revision,
+                            changes,
+                            _utc_now(),
+                            _normalize_rel_path,
+                        )
+                        sync_store.materialize_live_changes(
+                            conn,
+                            BLOBS_ROOT,
+                            _user_dir(user["id"]),
+                            user["id"],
+                            result["updated"],
+                            result["deleted"],
+                            _normalize_rel_path,
+                        )
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                    finally:
+                        conn.close()
+                self._send(200, {"ok": True, **result})
+                return
+            if path == "/api/sync/checkpoint":
+                user = resolve_session(self._bearer())
+                message = str(data.get("message") or "")
+                with _DB_LOCK:
+                    conn = _connect()
+                    try:
+                        sync_store.ensure_sync_schema(conn)
+                        now = _utc_now()
+                        live = sync_store.live_state(conn, user["id"], now)
+                        head = sync_store.get_head(conn, user["id"])
+                        if live["revision"] == live["checkpointRevision"] and head is not None:
+                            conn.commit()
+                            self._send(
+                                200,
+                                {
+                                    "ok": True,
+                                    "created": False,
+                                    "commit": head,
+                                    "revision": live["revision"],
+                                },
+                            )
+                            return
+                        parent_id = head["id"] if head else None
+                        entries = sync_store.live_commit_entries(conn, user["id"], now)
+                        commit = sync_store.create_commit(
+                            conn,
+                            BLOBS_ROOT,
+                            user["id"],
+                            parent_id,
+                            message,
+                            entries,
+                            now,
+                            _normalize_rel_path,
+                            False,
+                        )
+                        sync_store.mark_checkpoint(conn, user["id"], live["revision"])
+                        conn.commit()
+                        sync_store.delete_blob_files(
+                            BLOBS_ROOT, user["id"], commit.pop("prunedBlobs", [])
+                        )
+                    except Exception:
+                        conn.rollback()
+                        raise
+                    finally:
+                        conn.close()
+                self._send(201, {"ok": True, "created": True, "commit": commit, "revision": live["revision"]})
                 return
             raise ApiError(404, "not_found", "接口不存在")
         except sync_store.SyncError as err:

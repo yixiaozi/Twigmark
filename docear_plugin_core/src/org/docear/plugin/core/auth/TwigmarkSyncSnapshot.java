@@ -647,7 +647,7 @@ public final class TwigmarkSyncSnapshot {
 			return;
 		}
 		final String keptCommit = commitId == null ? lastCommitId() : commitId;
-		write(currentMap(root), keptCommit);
+		write(currentMap(root), keptCommit, lastRevision());
 	}
 
 	public static synchronized String lastCommitId() {
@@ -656,6 +656,62 @@ public final class TwigmarkSyncSnapshot {
 			return "";
 		}
 		return readCommitId(store);
+	}
+
+	/** Live content revision last pulled or published. 0 when this computer has not seen one. */
+	public static synchronized int lastRevision() {
+		final File store = storeFile();
+		if (store == null || !store.isFile()) {
+			return 0;
+		}
+		return readRevision(store);
+	}
+
+	/** Keep fingerprints and only record the new history commit. */
+	public static synchronized void rememberCommit(final String commitId) {
+		final File store = storeFile();
+		if (store == null) {
+			return;
+		}
+		final Map map = store.isFile() ? read(store) : new HashMap();
+		write(map, commitId == null ? "" : commitId, lastRevision());
+	}
+
+	public static synchronized void rememberRevision(final int revision) {
+		final File store = storeFile();
+		if (store == null) {
+			return;
+		}
+		final Map map = store.isFile() ? read(store) : new HashMap();
+		write(map, lastCommitId(), revision);
+	}
+
+	/**
+	 * Record fingerprints for files that now match the server, and drop deleted paths.
+	 * Other local edits keep their previous fingerprint.
+	 */
+	public static synchronized void markSynced(final File root, final List files, final List deletedPaths) {
+		final File store = storeFile();
+		if (store == null || root == null) {
+			return;
+		}
+		final Map map = store.isFile() ? read(store) : new HashMap();
+		if (files != null) {
+			for (int i = 0; i < files.size(); i++) {
+				final File file = (File) files.get(i);
+				if (file == null || !file.isFile()) {
+					continue;
+				}
+				final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
+				map.put(path, file.length() + ":" + file.lastModified());
+			}
+		}
+		if (deletedPaths != null) {
+			for (int i = 0; i < deletedPaths.size(); i++) {
+				map.remove(String.valueOf(deletedPaths.get(i)));
+			}
+		}
+		write(map, lastCommitId());
 	}
 
 	/** Treat the file's current size and time as already synced, without changing the commit. */
@@ -667,7 +723,7 @@ public final class TwigmarkSyncSnapshot {
 		final Map map = store.isFile() ? read(store) : new HashMap();
 		final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
 		map.put(path, file.length() + ":" + file.lastModified());
-		write(map, lastCommitId());
+		write(map, lastCommitId(), lastRevision());
 	}
 
 	/** Path to size:mtime for files recorded at the last sync. */
@@ -699,7 +755,7 @@ public final class TwigmarkSyncSnapshot {
 				map.put(path, file.length() + ":" + file.lastModified());
 			}
 		}
-		write(map, commitId == null ? "" : commitId);
+		write(map, commitId == null ? "" : commitId, lastRevision());
 	}
 
 	private static Map currentMap(final File root) {
@@ -769,7 +825,41 @@ public final class TwigmarkSyncSnapshot {
 		return "";
 	}
 
+	private static int readRevision(final File store) {
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line;
+			while ((line = reader.readLine()) != null) {
+				if (line.startsWith("#revision\t")) {
+					try {
+						return Integer.parseInt(line.substring("#revision\t".length()).trim());
+					}
+					catch (NumberFormatException ignore) {
+						return 0;
+					}
+				}
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return 0;
+	}
+
 	private static void write(final Map current, final String commitId) {
+		write(current, commitId, lastRevision());
+	}
+
+	private static void write(final Map current, final String commitId, final int revision) {
 		final File store = storeFile();
 		if (store == null) {
 			return;
@@ -783,6 +873,9 @@ public final class TwigmarkSyncSnapshot {
 			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
 			writer.write("#commit\t");
 			writer.write(commitId == null ? "" : commitId);
+			writer.newLine();
+			writer.write("#revision\t");
+			writer.write(String.valueOf(revision < 0 ? 0 : revision));
 			writer.newLine();
 			writer.write("#synced\t");
 			writer.write(String.valueOf(System.currentTimeMillis()));
@@ -851,6 +944,67 @@ public final class TwigmarkSyncSnapshot {
 				}
 			}
 		}
+	}
+
+	/** Point the remembered hashes at a newer history commit without changing the hashes. */
+	public static synchronized void retargetBase(final String previousCommit, final String commitId) {
+		if (previousCommit == null || commitId == null || commitId.length() == 0) {
+			return;
+		}
+		rememberBase(commitId, readBase(previousCommit));
+	}
+
+	/** Update remembered server hashes without rewriting paths that did not change. */
+	public static synchronized void patchBase(final String commitId, final Map pathToHash, final List deletedPaths) {
+		if (commitId == null || commitId.length() == 0) {
+			return;
+		}
+		final Map hashes = readBase(commitId);
+		if (pathToHash != null) {
+			hashes.putAll(pathToHash);
+		}
+		if (deletedPaths != null) {
+			for (int i = 0; i < deletedPaths.size(); i++) {
+				hashes.remove(String.valueOf(deletedPaths.get(i)));
+			}
+		}
+		rememberBase(commitId, hashes);
+	}
+
+	private static Map readBase(final String commitId) {
+		final Map hashes = new HashMap();
+		final File store = baseFile();
+		if (store == null || !store.isFile() || commitId == null) {
+			return hashes;
+		}
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line = reader.readLine();
+			if (line == null || !line.startsWith("#commit\t")
+			        || !commitId.equals(line.substring("#commit\t".length()).trim())) {
+				return hashes;
+			}
+			while ((line = reader.readLine()) != null) {
+				final int tab = line.indexOf('\t');
+				if (tab <= 0) {
+					continue;
+				}
+				hashes.put(line.substring(0, tab), line.substring(tab + 1).trim());
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return hashes;
 	}
 
 	/** Blob hash saved for {@code path} when {@code commitId} was the last synced commit. */

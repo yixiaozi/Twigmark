@@ -1,5 +1,6 @@
 package org.freeplane.features.help;
 
+import java.awt.Component;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.file.Files;
@@ -45,9 +46,14 @@ public final class SyncFileRestore {
 			throw new Exception("没有这一版的文件内容");
 		}
 		final boolean[] reopen = new boolean[] { false };
+		final Component[] previous = new Component[1];
 		runOnEdt(new Runnable() {
 			public void run() {
 				try {
+					final Controller controller = Controller.getCurrentController();
+					if (controller != null) {
+						previous[0] = controller.getMapViewManager().getMapViewComponent();
+					}
 					reopen[0] = closeIfOpen(target);
 				}
 				catch (Exception ex) {
@@ -74,13 +80,13 @@ public final class SyncFileRestore {
 			}
 		}
 		catch (Exception ex) {
-			reopenIfNeeded(target, reopen[0]);
+			reopenIfNeeded(target, reopen[0], previous[0]);
 			throw ex;
 		}
-		reopenIfNeeded(target, reopen[0]);
+		reopenIfNeeded(target, reopen[0], previous[0]);
 	}
 
-	private static void reopenIfNeeded(final File target, final boolean reopen) throws Exception {
+	private static void reopenIfNeeded(final File target, final boolean reopen, final Component previous) throws Exception {
 		if (!reopen || target == null || !target.getName().toLowerCase().endsWith(".mm") || !target.isFile()) {
 			return;
 		}
@@ -88,12 +94,27 @@ public final class SyncFileRestore {
 			public void run() {
 				try {
 					openMap(target);
+					restoreMapView(previous);
 				}
 				catch (Exception ex) {
 					throw new RuntimeException(ex);
 				}
 			}
 		});
+	}
+
+	private static void restoreMapView(final Component previous) {
+		if (previous == null) {
+			return;
+		}
+		final Controller controller = Controller.getCurrentController();
+		if (controller == null) {
+			return;
+		}
+		final IMapViewManager views = controller.getMapViewManager();
+		if (views.getMapViewComponent() != previous) {
+			views.changeToMapView(previous);
+		}
 	}
 
 	public static void saveIfOpen(final File file) throws Exception {

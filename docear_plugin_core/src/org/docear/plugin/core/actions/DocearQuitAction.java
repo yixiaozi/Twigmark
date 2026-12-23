@@ -39,6 +39,7 @@ public class DocearQuitAction extends QuitAction {
 	
 	public static void quit(Object src) {
 		if (DocearController.getController().shutdown()) {
+			org.docear.plugin.core.auth.TwigmarkLiveSync.flushOnExit();
 			DocearController.getController().getDocearEventLogger().appendToLog(src, DocearLogEvent.APPLICATION_CLOSED);
 			System.exit(0);
 		}

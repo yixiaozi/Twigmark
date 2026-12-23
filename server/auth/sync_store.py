@@ -87,6 +87,19 @@ def ensure_sync_schema(conn: sqlite3.Connection) -> None:
             user_id TEXT PRIMARY KEY,
             commit_id TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS sync_live (
+            user_id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            checkpoint_revision INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS sync_live_entries (
+            user_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            blob_hash TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            PRIMARY KEY (user_id, path)
+        );
         """
     )
 
@@ -222,6 +235,198 @@ def list_history(conn: sqlite3.Connection, user_id: str, limit: int = 20) -> lis
     ]
 
 
+def ensure_live(conn: sqlite3.Connection, user_id: str, now: int) -> int:
+    """Make sure the mutable current tree exists. Returns its revision."""
+    row = conn.execute(
+        "SELECT revision FROM sync_live WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    if row is not None:
+        return int(row["revision"])
+    head = conn.execute(
+        "SELECT commit_id FROM sync_heads WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    revision = 1 if head is not None else 0
+    conn.execute(
+        "INSERT INTO sync_live(user_id, revision, updated_at, checkpoint_revision) VALUES (?, ?, ?, ?)",
+        (user_id, revision, now, revision),
+    )
+    if head is not None:
+        conn.execute(
+            "INSERT INTO sync_live_entries(user_id, path, blob_hash, size) "
+            "SELECT ?, path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ?",
+            (user_id, head["commit_id"]),
+        )
+    return revision
+
+
+def live_state(conn: sqlite3.Connection, user_id: str, now: int) -> dict[str, Any]:
+    revision = ensure_live(conn, user_id, now)
+    row = conn.execute(
+        "SELECT revision, updated_at, checkpoint_revision FROM sync_live WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    return {
+        "revision": int(row["revision"]) if row is not None else revision,
+        "updatedAt": int(row["updated_at"]) if row is not None else now,
+        "checkpointRevision": int(row["checkpoint_revision"]) if row is not None else revision,
+    }
+
+
+def list_live_tree_page(
+    conn: sqlite3.Connection,
+    user_id: str,
+    now: int,
+    limit: int,
+    cursor: str,
+) -> dict[str, Any]:
+    revision = ensure_live(conn, user_id, now)
+    limit = max(1, min(limit or DEFAULT_PAGE, MAX_PAGE))
+    cursor = cursor or ""
+    rows = conn.execute(
+        "SELECT path, blob_hash, size FROM sync_live_entries "
+        "WHERE user_id = ? AND path > ? ORDER BY path ASC LIMIT ?",
+        (user_id, cursor, limit + 1),
+    ).fetchall()
+    more = len(rows) > limit
+    page = rows[:limit]
+    next_cursor = page[-1]["path"] if more and page else None
+    return {
+        "revision": revision,
+        "entries": [
+            {"path": r["path"], "blobHash": r["blob_hash"], "size": r["size"]} for r in page
+        ],
+        "nextCursor": next_cursor,
+        "hasMore": more,
+    }
+
+
+def apply_live_changes(
+    conn: sqlite3.Connection,
+    blobs_root: str,
+    user_id: str,
+    base_revision: int,
+    changes: list[dict[str, Any]],
+    now: int,
+    normalize_path,
+) -> dict[str, Any]:
+    """Update only the changed paths in the current tree. Does not create a version."""
+    current = ensure_live(conn, user_id, now)
+    if int(base_revision) != current:
+        raise SyncError(
+            409,
+            "revision_conflict",
+            f"当前内容编号已变化（期望 {current}）",
+        )
+    if len(changes) > MAX_COMMIT_ENTRIES:
+        raise SyncError(400, "too_many_entries", "单次更新文件过多")
+    touched: list[str] = []
+    deleted: list[str] = []
+    for raw in changes:
+        path = normalize_path(str(raw.get("path", "")))
+        if raw.get("deleted") is True or str(raw.get("deleted") or "").lower() == "true":
+            conn.execute(
+                "DELETE FROM sync_live_entries WHERE user_id = ? AND path = ?",
+                (user_id, path),
+            )
+            deleted.append(path)
+            continue
+        blob_hash = str(raw.get("blobHash") or raw.get("blob_hash") or "").lower()
+        size = int(raw.get("size") or 0)
+        if not HASH_RE.match(blob_hash):
+            raise SyncError(400, "invalid_hash", f"非法 blobHash: {path}")
+        if size < 0:
+            raise SyncError(400, "invalid_size", f"非法 size: {path}")
+        if not os.path.isfile(blob_path(blobs_root, user_id, blob_hash)):
+            raise SyncError(400, "missing_blob", f"缺少 blob: {blob_hash} ({path})")
+        conn.execute(
+            "INSERT INTO sync_live_entries(user_id, path, blob_hash, size) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, path) DO UPDATE SET blob_hash = excluded.blob_hash, size = excluded.size",
+            (user_id, path, blob_hash, size),
+        )
+        touched.append(path)
+    revision = current + 1
+    conn.execute(
+        "UPDATE sync_live SET revision = ?, updated_at = ? WHERE user_id = ?",
+        (revision, now, user_id),
+    )
+    return {"revision": revision, "updated": touched, "deleted": deleted}
+
+
+def live_commit_entries(conn: sqlite3.Connection, user_id: str, now: int) -> list[dict[str, Any]]:
+    ensure_live(conn, user_id, now)
+    rows = conn.execute(
+        "SELECT path, blob_hash, size FROM sync_live_entries WHERE user_id = ? ORDER BY path",
+        (user_id,),
+    ).fetchall()
+    return [
+        {"path": r["path"], "blobHash": r["blob_hash"], "size": r["size"]} for r in rows
+    ]
+
+
+def mark_checkpoint(conn: sqlite3.Connection, user_id: str, revision: int) -> None:
+    conn.execute(
+        "UPDATE sync_live SET checkpoint_revision = ? WHERE user_id = ?",
+        (revision, user_id),
+    )
+
+
+def replace_live_from_commit(
+    conn: sqlite3.Connection, user_id: str, commit_id: str, now: int
+) -> int:
+    """Old full commits still replace the current tree, and bump the content revision."""
+    ensure_live(conn, user_id, now)
+    conn.execute("DELETE FROM sync_live_entries WHERE user_id = ?", (user_id,))
+    conn.execute(
+        "INSERT INTO sync_live_entries(user_id, path, blob_hash, size) "
+        "SELECT ?, path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ?",
+        (user_id, commit_id),
+    )
+    row = conn.execute(
+        "SELECT revision FROM sync_live WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    revision = int(row["revision"]) + 1
+    conn.execute(
+        "UPDATE sync_live SET revision = ?, updated_at = ?, checkpoint_revision = ? WHERE user_id = ?",
+        (revision, now, revision, user_id),
+    )
+    return revision
+
+
+def materialize_live_changes(
+    conn: sqlite3.Connection,
+    blobs_root: str,
+    files_root_user: str,
+    user_id: str,
+    updated: list[str],
+    deleted: list[str],
+    normalize_path,
+) -> None:
+    os.makedirs(files_root_user, exist_ok=True)
+    for path in updated:
+        rel = normalize_path(path)
+        row = conn.execute(
+            "SELECT blob_hash FROM sync_live_entries WHERE user_id = ? AND path = ?",
+            (user_id, rel),
+        ).fetchone()
+        if row is None:
+            continue
+        data = get_blob_bytes(conn, blobs_root, user_id, row["blob_hash"])
+        full = os.path.join(files_root_user, *rel.split("/"))
+        parent = os.path.dirname(full)
+        os.makedirs(parent, exist_ok=True)
+        tmp = full + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, full)
+    for path in deleted:
+        rel = normalize_path(path)
+        full = os.path.join(files_root_user, *rel.split("/"))
+        try:
+            os.remove(full)
+        except OSError:
+            pass
+
+
 def list_tree_page(
     conn: sqlite3.Connection,
     user_id: str,
@@ -259,6 +464,7 @@ def create_commit(
     entries: list[dict[str, Any]],
     now: int,
     normalize_path,
+    refresh_live: bool = True,
 ) -> dict[str, Any]:
     if len(entries) > MAX_COMMIT_ENTRIES:
         raise SyncError(400, "too_many_entries", "单次提交文件过多")
@@ -322,6 +528,8 @@ def create_commit(
         (user_id, commit_id),
     )
     pruned = prune_file_versions(conn, user_id, now)
+    if refresh_live:
+        replace_live_from_commit(conn, user_id, commit_id, now)
     return {
         "id": commit_id,
         "parentId": parent_id,
@@ -344,9 +552,10 @@ def prune_file_versions(conn: sqlite3.Connection, user_id: str, now: int) -> lis
     orphan_rows = conn.execute(
         "SELECT hash FROM sync_blobs WHERE user_id = ? AND hash NOT IN ("
         "SELECT e.blob_hash FROM sync_tree_entries e "
-        "JOIN sync_commits c ON c.id = e.commit_id WHERE c.user_id = ?"
+        "JOIN sync_commits c ON c.id = e.commit_id WHERE c.user_id = ? "
+        "UNION SELECT blob_hash FROM sync_live_entries WHERE user_id = ?"
         ")",
-        (user_id, user_id),
+        (user_id, user_id, user_id),
     ).fetchall()
     orphans = [row["hash"] for row in orphan_rows]
     if orphans:

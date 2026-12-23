@@ -209,13 +209,20 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 					serverKnown = true;
 					readServerVersion(client);
 					compareError = null;
-					if (mode == JOB_PULL || mode == JOB_AUTO) {
+					if (mode == JOB_AUTO) {
+						final TwigmarkAuthClient.SyncResult published = publishChanged(client, root, progress, false);
+						TwigmarkSyncActivity.finish(TextUtils.format("ribbon.sync.merged",
+						        Integer.valueOf(merged.blobsDownloaded), Integer.valueOf(merged.keptLocal))
+						        + (published.blobsUploaded > 0 ? "，已同步 " + published.entryCount + " 处改动" : ""));
+						return;
+					}
+					if (mode == JOB_PULL) {
 						TwigmarkSyncActivity.finish(TextUtils.format("ribbon.sync.merged",
 						        Integer.valueOf(merged.blobsDownloaded), Integer.valueOf(merged.keptLocal)));
 						return;
 					}
 					final boolean gitChanges = GitLibraryPublisher.hasLocalChanges(root);
-					if (delta.changed <= 0 && !gitChanges) {
+					if (delta.changed <= 0 && !gitChanges && !needsCheckpoint(client)) {
 						if (mode == JOB_COMMIT) {
 							TwigmarkSyncActivity.finish(TextUtils.getText("ribbon.sync.nothing"));
 						}
@@ -233,9 +240,11 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 					final String[] notes = SyncCommitNote.writeSeparate(root, delta.changes, gitLines);
 					final String gitMessage = useGitDraft ? GitTabPanel.draftCommitMessage() : notes[1];
 					TwigmarkAuthClient.SyncResult pushed = null;
-					if (delta.changed > 0) {
-						pushed = client.pushCommit(root, notes[0], progress);
-						TwigmarkSyncSnapshot.remember(root, pushed.commitId);
+					if (delta.changed > 0 || needsCheckpoint(client)) {
+						pushed = publishChanged(client, root, progress, true);
+						if (needsCheckpoint(client)) {
+							pushed = client.checkpoint(notes[0]);
+						}
 						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
 						serverCommitId = pushed.commitId == null ? "" : pushed.commitId;
 						readServerVersion(client);
@@ -300,6 +309,30 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 				}
 			}
 		}, mode == JOB_AUTO ? "twigmark-auto-merge" : "twigmark-ribbon-sync").start();
+	}
+
+	private static TwigmarkAuthClient.SyncResult publishChanged(final TwigmarkAuthClient client, final File root,
+	        final TwigmarkAuthClient.SyncProgress progress, final boolean includeKept) throws Exception {
+		try {
+			return client.publishLive(root, includeKept, progress);
+		}
+		catch (Exception ex) {
+			final String message = ex.getMessage() == null ? "" : ex.getMessage();
+			if (message.indexOf("还不支持即时同步") < 0) {
+				throw ex;
+			}
+			return client.pushCommit(root, "sync", progress);
+		}
+	}
+
+	private static boolean needsCheckpoint(final TwigmarkAuthClient client) {
+		try {
+			final TwigmarkAuthClient.HeadState head = client.fetchHead();
+			return head.live && head.revision != head.checkpointRevision;
+		}
+		catch (Exception ex) {
+			return false;
+		}
 	}
 
 	private void startCompare() {
@@ -370,8 +403,10 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 							rememberVersion(client, head.commitCount);
 							serverKnown = true;
 							final String localCommit = TwigmarkSyncSnapshot.lastCommitId();
-							auto = serverCommitId.length() > 0 && !serverCommitId.equals(localCommit)
-							        && !TwigmarkSyncActivity.isRunning();
+							final boolean behind = head.live
+							        ? head.revision != TwigmarkSyncSnapshot.lastRevision()
+							        : serverCommitId.length() > 0 && !serverCommitId.equals(localCommit);
+							auto = (behind || delta.changed > 0) && !TwigmarkSyncActivity.isRunning();
 						}
 						catch (Exception ex) {
 							compareError = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();

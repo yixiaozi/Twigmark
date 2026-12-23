@@ -18,6 +18,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -46,6 +47,7 @@ public final class TwigmarkAuthClient {
 	private static Map committedHashes;
 	private static String committedHead = "";
 	private static long committedAt;
+	private static final List lastKeptPaths = new ArrayList();
 
 	private static final int CONNECT_TIMEOUT_MS = 15000;
 	private static final int READ_TIMEOUT_MS = 120000;
@@ -388,7 +390,28 @@ public final class TwigmarkAuthClient {
 				commitCount = -1;
 			}
 		}
-		return new HeadState(commitId == null ? "" : commitId, commitCount);
+		int revision = 0;
+		int checkpointRevision = 0;
+		final String rawRevision = extractString(headJson, "revision");
+		final String rawCheckpoint = extractString(headJson, "checkpointRevision");
+		try {
+			if (rawRevision != null && rawRevision.length() > 0) {
+				revision = Integer.parseInt(rawRevision);
+			}
+		}
+		catch (NumberFormatException ignore) {
+			revision = 0;
+		}
+		try {
+			if (rawCheckpoint != null && rawCheckpoint.length() > 0) {
+				checkpointRevision = Integer.parseInt(rawCheckpoint);
+			}
+		}
+		catch (NumberFormatException ignore) {
+			checkpointRevision = 0;
+		}
+		return new HeadState(commitId == null ? "" : commitId, commitCount, revision, checkpointRevision,
+		        rawRevision != null);
 	}
 
 	/**
@@ -420,8 +443,8 @@ public final class TwigmarkAuthClient {
 		synchronized (TwigmarkAuthClient.class) {
 			final String head = fetchHeadId();
 			final long now = System.currentTimeMillis();
-			if (committedHashes == null || !head.equals(committedHead) || now - committedAt > 60000L) {
-				committedHashes = head.length() == 0 ? new HashMap() : loadCommittedIndex(head);
+			if (committedHashes == null || !head.equals(committedHead) || now - committedAt > 15000L) {
+				committedHashes = loadCurrentIndex(head);
 				committedHead = head;
 				committedAt = now;
 			}
@@ -472,29 +495,18 @@ public final class TwigmarkAuthClient {
 		SharedConfigSync.export(localRoot);
 		SharedConfigSync.publishLiveShared(localRoot);
 		report(progress, "pull", 0, 0, "");
-		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
-		TwigmarkLastContact.rememberNow();
-		final String commitId = extractNestedString(headJson, "head", "id");
-		if (commitId == null || commitId.length() == 0) {
+		final HeadState head = fetchHead();
+		final String commitId = head.id;
+		if ((commitId == null || commitId.length() == 0) && head.revision <= 0) {
 			return new SyncResult(null, 0, 0, 0, 0, 0);
 		}
-		final List remoteEntries = new ArrayList();
-		String cursor = null;
-		while (true) {
-			String path = "/api/sync/tree?commit=" + URLEncoder.encode(commitId, "UTF-8") + "&limit=500";
-			if (cursor != null && cursor.length() > 0) {
-				path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
-			}
-			final String pageJson = request("GET", path, null, requireToken(), null);
-			final List page = extractTreeEntries(pageJson);
-			remoteEntries.addAll(page);
-			final String next = extractString(pageJson, "nextCursor");
-			final String hasMore = extractString(pageJson, "hasMore");
-			if (next == null || next.length() == 0 || "false".equals(hasMore) || page.isEmpty()) {
-				break;
-			}
-			cursor = next;
+		if (head.live && head.revision > 0 && head.revision == TwigmarkSyncSnapshot.lastRevision()) {
+			return new SyncResult(commitId, 0, 0, 0, 0, 0);
 		}
+		synchronized (lastKeptPaths) {
+			lastKeptPaths.clear();
+		}
+		final List remoteEntries = fetchTree(head.live, commitId);
 		final Map baseline = TwigmarkSyncSnapshot.fingerprints();
 		final String baseCommit = TwigmarkSyncSnapshot.lastCommitId();
 		Map baseHashes = null;
@@ -514,13 +526,6 @@ public final class TwigmarkAuthClient {
 			report(progress, "check", i + 1, remoteEntries.size(), entry.path);
 			final File target = new File(localRoot, entry.path.replace('/', File.separatorChar));
 			final boolean mindMap = entry.path.toLowerCase().endsWith(".mm");
-			if (mindMap && target.isFile()) {
-				try {
-					SyncFileRestore.saveIfOpen(target);
-				}
-				catch (Exception ignored) {
-				}
-			}
 			if (!target.isFile()) {
 				if (baseline.containsKey(entry.path)) {
 					// Moved or deleted locally after the last sync. Do not recreate the old path.
@@ -537,12 +542,40 @@ public final class TwigmarkAuthClient {
 				}
 				continue;
 			}
+			final String fingerprint = target.length() + ":" + target.lastModified();
+			final String baseHash = TwigmarkSyncSnapshot.baseHash(baseCommit, entry.path);
+			if (fingerprint.equals(baseline.get(entry.path)) && entry.blobHash.equals(baseHash)) {
+				updated.add(target);
+				continue;
+			}
+			if (fingerprint.equals(baseline.get(entry.path)) && baseHash != null && baseHash.length() > 0
+			        && !entry.blobHash.equals(baseHash)) {
+				// Local bytes are still the last synced copy. Take the server file without hashing.
+				writeDownloaded(target, entry.blobHash);
+				updated.add(target);
+				downloaded++;
+				if (isLiveStylePath(entry.path)) {
+					styleUpdated = true;
+				}
+				if (SharedConfigSync.isSyncedPath(entry.path)) {
+					sharedUpdated = true;
+				}
+				continue;
+			}
+			if (mindMap) {
+				try {
+					SyncFileRestore.saveIfOpen(target);
+				}
+				catch (Exception ignored) {
+				}
+			}
 			final String localHash;
 			try {
 				localHash = sha256File(target);
 			}
 			catch (IOException ex) {
 				kept++;
+				rememberKept(entry.path);
 				continue;
 			}
 			if (entry.blobHash.equals(localHash)) {
@@ -554,7 +587,6 @@ public final class TwigmarkAuthClient {
 				updated.add(target);
 				continue;
 			}
-			final String fingerprint = target.length() + ":" + target.lastModified();
 			final boolean untouched = fingerprint.equals(baseline.get(entry.path))
 			        || (mindMap && unchangedSinceBase(target, entry.path, baseCommit));
 			if (untouched) {
@@ -570,18 +602,23 @@ public final class TwigmarkAuthClient {
 			}
 			else if (mindMap) {
 				if (baseHashes == null) {
-					baseHashes = baseCommit.length() == 0 ? new HashMap() : loadCommittedIndex(baseCommit);
+					baseHashes = baseCommit.length() == 0 ? new HashMap() : loadCurrentIndex(baseCommit);
 				}
 				final int merged = tryMergeMap(target, entry, baseCommit, baseHashes);
 				if (merged > 0) {
 					downloaded++;
 				}
+				else if (merged == 0) {
+					// Local copy was already chosen for this server version. Leave it for publish.
+				}
 				else {
 					kept++;
+					rememberKept(entry.path);
 				}
 			}
 			else {
 				kept++;
+				rememberKept(entry.path);
 			}
 		}
 		if (styleUpdated || sharedUpdated) {
@@ -593,9 +630,276 @@ public final class TwigmarkAuthClient {
 		if (sharedUpdated) {
 			SharedConfigSync.apply(localRoot);
 		}
-		TwigmarkSyncSnapshot.applyMerge(localRoot, commitId, updated);
-		rememberBaseFromTree(commitId, remoteEntries);
+		TwigmarkSyncSnapshot.applyMerge(localRoot, commitId == null ? "" : commitId, updated);
+		rememberBaseFromTree(commitId == null ? "" : commitId, remoteEntries);
+		if (head.live) {
+			TwigmarkSyncSnapshot.rememberRevision(head.revision);
+		}
+		invalidateCommittedIndex();
 		return new SyncResult(commitId, remoteEntries.size(), 0, downloaded, 0, kept);
+	}
+
+	/**
+	 * Upload only files whose size or time changed since the last sync.
+	 * This bumps the live revision. It does not create a history version.
+	 */
+	public SyncResult publishLive(final File localRoot, final boolean includeKept, final SyncProgress progress)
+	        throws IOException {
+		return publishLive(localRoot, includeKept, progress, 0);
+	}
+
+	private SyncResult publishLive(final File localRoot, final boolean includeKept, final SyncProgress progress,
+	        final int attempt) throws IOException {
+		if (localRoot == null || !localRoot.isDirectory()) {
+			throw new IOException("Local sync root is not a directory");
+		}
+		SharedConfigSync.export(localRoot);
+		SharedConfigSync.publishLiveShared(localRoot);
+		final HeadState head = fetchHead();
+		if (!head.live) {
+			throw new IOException("服务器还不支持即时同步");
+		}
+		if (head.revision != TwigmarkSyncSnapshot.lastRevision()) {
+			mergePull(localRoot, progress);
+		}
+		final TwigmarkSyncSnapshot.Delta delta = TwigmarkSyncSnapshot.compare(localRoot);
+		if (!delta.hasBaseline || delta.changes.isEmpty()) {
+			return new SyncResult(TwigmarkSyncSnapshot.lastCommitId(), 0, 0, 0);
+		}
+		final Map baseline = TwigmarkSyncSnapshot.fingerprints();
+		final Map current = new HashMap();
+		final List files = listSyncFiles(localRoot);
+		for (int i = 0; i < files.size(); i++) {
+			final File file = (File) files.get(i);
+			final String rel = syncRelativePath(localRoot, file);
+			current.put(rel, file);
+		}
+		final List changes = new ArrayList();
+		final Map hashToFile = new HashMap();
+		final List syncedFiles = new ArrayList();
+		final List deleted = new ArrayList();
+		final String commitId = TwigmarkSyncSnapshot.lastCommitId();
+		int skipped = 0;
+		report(progress, "scan", 0, current.size(), "");
+		final Iterator currentIt = current.entrySet().iterator();
+		while (currentIt.hasNext()) {
+			final Map.Entry item = (Map.Entry) currentIt.next();
+			final String rel = String.valueOf(item.getKey());
+			final File file = (File) item.getValue();
+			final String fingerprint = file.length() + ":" + file.lastModified();
+			if (fingerprint.equals(baseline.get(rel))) {
+				continue;
+			}
+			if (!includeKept && wasKept(rel)) {
+				skipped++;
+				continue;
+			}
+			if (file.length() > MAX_SYNC_FILE_BYTES) {
+				skipped++;
+				continue;
+			}
+			String hash;
+			long size = file.length();
+			try {
+				hash = sha256File(file);
+				final File unchanged = unchangedMapBlob(file, rel, hash);
+				if (unchanged != null) {
+					hash = sha256File(unchanged);
+					size = unchanged.length();
+					hashToFile.put(hash, unchanged);
+				}
+			}
+			catch (IOException ex) {
+				skipped++;
+				continue;
+			}
+			final String baseHash = TwigmarkSyncSnapshot.baseHash(commitId, rel);
+			if (hash.equals(baseHash)) {
+				syncedFiles.add(file);
+				continue;
+			}
+			if (!hashToFile.containsKey(hash)) {
+				hashToFile.put(hash, file);
+			}
+			changes.add("{\"path\":\"" + jsonEscape(rel) + "\",\"blobHash\":\"" + hash + "\",\"size\":" + size + "}");
+			syncedFiles.add(file);
+		}
+		final Iterator baseIt = baseline.keySet().iterator();
+		while (baseIt.hasNext()) {
+			final String rel = String.valueOf(baseIt.next());
+			if (!current.containsKey(rel)) {
+				if (!includeKept && wasKept(rel)) {
+					skipped++;
+					continue;
+				}
+				changes.add("{\"path\":\"" + jsonEscape(rel) + "\",\"deleted\":true}");
+				deleted.add(rel);
+			}
+		}
+		if (!syncedFiles.isEmpty() && changes.isEmpty()) {
+			TwigmarkSyncSnapshot.markSynced(localRoot, syncedFiles, null);
+			return new SyncResult(commitId, 0, 0, 0, skipped, 0);
+		}
+		if (changes.isEmpty()) {
+			return new SyncResult(commitId, 0, 0, 0, skipped, 0);
+		}
+		final List hashes = new ArrayList(hashToFile.keySet());
+		final List missing = hashes.isEmpty() ? new ArrayList() : checkMissingBlobs(hashes);
+		int uploaded = 0;
+		report(progress, "upload", 0, missing.size(), "");
+		for (int i = 0; i < missing.size(); i++) {
+			final String hash = (String) missing.get(i);
+			final File file = (File) hashToFile.get(hash);
+			report(progress, "upload", i + 1, missing.size(), file == null ? "" : file.getName());
+			uploadBlob(hash, readFile(file));
+			uploaded++;
+		}
+		int revision;
+		try {
+			revision = postLive(changes);
+		}
+		catch (IOException ex) {
+			final String message = ex.getMessage() == null ? "" : ex.getMessage();
+			if (attempt > 0 || message.indexOf("需要重新发布改动") < 0) {
+				throw ex;
+			}
+			return publishLive(localRoot, includeKept, progress, attempt + 1);
+		}
+		TwigmarkSyncSnapshot.markSynced(localRoot, syncedFiles, deleted);
+		final Map patched = new HashMap();
+		for (int i = 0; i < syncedFiles.size(); i++) {
+			final File file = (File) syncedFiles.get(i);
+			try {
+				patched.put(syncRelativePath(localRoot, file), sha256File(file));
+			}
+			catch (Exception ignored) {
+			}
+		}
+		if (commitId.length() > 0) {
+			TwigmarkSyncSnapshot.patchBase(commitId, patched, deleted);
+		}
+		TwigmarkSyncSnapshot.rememberRevision(revision);
+		invalidateCommittedIndex();
+		return new SyncResult(commitId, changes.size(), uploaded, 0, skipped, 0);
+	}
+
+	/** Freeze the current live tree as one history version. The library is not hashed again. */
+	public SyncResult checkpoint(final String message) throws IOException {
+		final HeadState head = fetchHead();
+		if (!head.live) {
+			throw new IOException("服务器还不支持即时同步");
+		}
+		if (head.revision == head.checkpointRevision && head.id.length() > 0) {
+			return new SyncResult(head.id, 0, 0, 0);
+		}
+		final String body = "{\"message\":\"" + jsonEscape(message == null ? "" : message) + "\"}";
+		final String response = request("POST", "/api/sync/checkpoint", body, requireToken(), "application/json");
+		final String commitId = extractNestedString(response, "commit", "id");
+		final String nextId = commitId == null || commitId.length() == 0 ? head.id : commitId;
+		final String previous = TwigmarkSyncSnapshot.lastCommitId();
+		TwigmarkSyncSnapshot.rememberCommit(nextId);
+		if (previous.length() > 0 && nextId.length() > 0 && !previous.equals(nextId)) {
+			TwigmarkSyncSnapshot.retargetBase(previous, nextId);
+		}
+		invalidateCommittedIndex();
+		return new SyncResult(nextId, 0, 0, 0);
+	}
+
+	private int postLive(final List changes) throws IOException {
+		IOException last = null;
+		for (int attempt = 0; attempt < 2; attempt++) {
+			final int base = TwigmarkSyncSnapshot.lastRevision();
+			final StringBuilder body = new StringBuilder();
+			body.append("{\"baseRevision\":").append(base).append(",\"changes\":[");
+			for (int i = 0; i < changes.size(); i++) {
+				if (i > 0) {
+					body.append(',');
+				}
+				body.append((String) changes.get(i));
+			}
+			body.append("]}");
+			try {
+				final String response = request("POST", "/api/sync/live", body.toString(), requireToken(),
+				        "application/json");
+				final String raw = extractString(response, "revision");
+				return raw == null ? base + 1 : Integer.parseInt(raw);
+			}
+			catch (IOException ex) {
+				last = ex;
+				final String message = ex.getMessage() == null ? "" : ex.getMessage();
+				if (attempt == 0 && (message.indexOf("当前内容编号") >= 0 || message.indexOf("revision") >= 0)) {
+					final File root = MindMapDataRootResolver.getWorkingDirectory();
+					mergePull(root, null);
+					throw new IOException("服务器内容已更新，需要重新发布改动");
+				}
+				throw ex;
+			}
+			catch (NumberFormatException ex) {
+				throw new IOException("服务器没有返回内容编号");
+			}
+		}
+		throw last == null ? new IOException("即时同步失败") : last;
+	}
+
+	private List fetchTree(final boolean live, final String commitId) throws IOException {
+		final List remoteEntries = new ArrayList();
+		String cursor = null;
+		while (true) {
+			String path;
+			if (live) {
+				path = "/api/sync/tree?live=1&limit=500";
+			}
+			else {
+				path = "/api/sync/tree?commit=" + URLEncoder.encode(commitId == null ? "" : commitId, "UTF-8")
+				        + "&limit=500";
+			}
+			if (cursor != null && cursor.length() > 0) {
+				path += "&cursor=" + URLEncoder.encode(cursor, "UTF-8");
+			}
+			final String pageJson = request("GET", path, null, requireToken(), null);
+			final List page = extractTreeEntries(pageJson);
+			remoteEntries.addAll(page);
+			final String next = extractString(pageJson, "nextCursor");
+			final String hasMore = extractString(pageJson, "hasMore");
+			if (next == null || next.length() == 0 || "false".equals(hasMore) || page.isEmpty()) {
+				break;
+			}
+			cursor = next;
+		}
+		return remoteEntries;
+	}
+
+	private Map loadCurrentIndex(final String commitId) throws IOException {
+		final HeadState head = fetchHead();
+		final List entries = fetchTree(head.live, head.live ? head.id : commitId);
+		final Map index = new HashMap();
+		for (int i = 0; i < entries.size(); i++) {
+			final TreeEntry entry = (TreeEntry) entries.get(i);
+			index.put(entry.path, entry.blobHash);
+		}
+		return index;
+	}
+
+	private static void rememberKept(final String path) {
+		synchronized (lastKeptPaths) {
+			if (path != null && !lastKeptPaths.contains(path)) {
+				lastKeptPaths.add(path);
+			}
+		}
+	}
+
+	private static boolean wasKept(final String path) {
+		synchronized (lastKeptPaths) {
+			return lastKeptPaths.contains(path);
+		}
+	}
+
+	private static void invalidateCommittedIndex() {
+		synchronized (TwigmarkAuthClient.class) {
+			committedHashes = null;
+			committedHead = "";
+			committedAt = 0L;
+		}
 	}
 
 	/**
@@ -612,6 +916,8 @@ public final class TwigmarkAuthClient {
 			remoteFile.deleteOnExit();
 			saveBlob(entry.blobHash, remoteFile);
 			if (MindMapThreeWayMerge.alreadyResolved(target, remoteFile)) {
+				// Local file is the copy already kept for this server version.
+				// It still has to be published. Do not treat it as an open conflict.
 				return 0;
 			}
 			String baseHash = TwigmarkSyncSnapshot.baseHash(baseCommit, entry.path);
@@ -1876,10 +2182,21 @@ public final class TwigmarkAuthClient {
 	public static final class HeadState {
 		public final String id;
 		public final int commitCount;
+		public final int revision;
+		public final int checkpointRevision;
+		public final boolean live;
 
 		public HeadState(final String id, final int commitCount) {
+			this(id, commitCount, 0, 0, false);
+		}
+
+		public HeadState(final String id, final int commitCount, final int revision, final int checkpointRevision,
+		        final boolean live) {
 			this.id = id == null ? "" : id;
 			this.commitCount = commitCount;
+			this.revision = revision;
+			this.checkpointRevision = checkpointRevision;
+			this.live = live;
 		}
 	}
 

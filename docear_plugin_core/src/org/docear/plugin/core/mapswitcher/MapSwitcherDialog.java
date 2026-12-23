@@ -86,10 +86,15 @@ final class MapSwitcherDialog extends JDialog {
 		setFocusable(true);
 		setFocusableWindowState(true);
 		setAutoRequestFocus(true);
+		setBackground(Color.WHITE);
 		buildUi();
 		installKeyDispatcher();
 		setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-		getRootPane().setBorder(BorderFactory.createLineBorder(HAIRLINE, 1));
+		getRootPane().setOpaque(true);
+		getRootPane().setBackground(Color.WHITE);
+		getRootPane().setBorder(BorderFactory.createCompoundBorder(
+		        BorderFactory.createLineBorder(new Color(0x64, 0x74, 0x8B), 1),
+		        BorderFactory.createLineBorder(Color.WHITE, 2)));
 		org.docear.plugin.core.ui.FloatingPanelDismiss.install(this, MapSwitcherAction.KEY);
 		addWindowListener(new WindowAdapter() {
 			@Override
@@ -111,20 +116,25 @@ final class MapSwitcherDialog extends JDialog {
 
 	private void buildUi() {
 		final JPanel root = new JPanel(new BorderLayout(0, 0));
-		root.setBackground(PANEL);
+		root.setOpaque(true);
+		root.setBackground(Color.WHITE);
 		root.setBorder(new EmptyBorder(10, 12, 8, 12));
 
 		final JLabel title = new JLabel(TextUtils.getText("MapSwitcher.title"));
 		title.setFont(preferUiFont(12f));
-		title.setForeground(MUTED);
-		title.setBorder(new EmptyBorder(0, 2, 6, 2));
+		title.setForeground(TEXT);
+		title.setBorder(BorderFactory.createCompoundBorder(
+		        BorderFactory.createMatteBorder(0, 0, 1, 0, HAIRLINE),
+		        new EmptyBorder(0, 2, 8, 2)));
 
 		strip.setOpaque(false);
 		strip.setBorder(new EmptyBorder(0, 0, 2, 0));
 
 		hintLabel.setFont(preferUiFont(11f));
 		hintLabel.setForeground(MUTED);
-		hintLabel.setBorder(new EmptyBorder(6, 2, 0, 2));
+		hintLabel.setBorder(BorderFactory.createCompoundBorder(
+		        BorderFactory.createMatteBorder(1, 0, 0, 0, HAIRLINE),
+		        new EmptyBorder(8, 2, 0, 2)));
 		hintLabel.setText(TextUtils.getText("MapSwitcher.hint"));
 
 		root.add(title, BorderLayout.NORTH);
@@ -266,6 +276,10 @@ final class MapSwitcherDialog extends JDialog {
 	}
 
 	private void reload(final int preferIndex) {
+		reload(preferIndex, false);
+	}
+
+	private void reload(final int preferIndex, final boolean afterClose) {
 		entries.clear();
 		strip.removeAll();
 		final Controller controller = Controller.getCurrentController();
@@ -330,7 +344,16 @@ final class MapSwitcherDialog extends JDialog {
 			packAndLayout();
 			return;
 		}
-		if (preferIndex >= 0 && preferIndex < entries.size()) {
+		if (afterClose) {
+			selectedIndex = preferIndex;
+			if (selectedIndex >= entries.size()) {
+				selectedIndex = entries.size() - 1;
+			}
+			if (selectedIndex < 0) {
+				selectedIndex = 0;
+			}
+		}
+		else if (preferIndex >= 0 && preferIndex < entries.size()) {
 			selectedIndex = preferIndex;
 		}
 		else if (entries.size() > 1) {
@@ -574,7 +597,7 @@ final class MapSwitcherDialog extends JDialog {
 			return;
 		}
 		final Entry entry = (Entry) entries.get(selectedIndex);
-		final int keepIndex = selectedIndex;
+		final int previousIndex = selectedIndex > 0 ? selectedIndex - 1 : 0;
 		setAlwaysOnTop(false);
 		try {
 			if (entry.tabKey instanceof IDocumentTabView) {
@@ -605,7 +628,7 @@ final class MapSwitcherDialog extends JDialog {
 		if (!isDisplayable()) {
 			return;
 		}
-		reload(Math.max(0, keepIndex));
+		reload(previousIndex, true);
 		if (entries.isEmpty()) {
 			dispose();
 			return;
