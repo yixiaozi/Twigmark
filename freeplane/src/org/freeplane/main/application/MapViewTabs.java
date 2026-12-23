@@ -152,6 +152,15 @@ class MapViewTabs implements IMapViewChangeListener {
 		return new LinkedList(mTabbedPaneMapViews);
 	}
 
+	/** Tabs currently shown on the strip: pinned first, then the active group order. */
+	List getVisibleTabKeysInOrder() {
+		return new LinkedList(visibleTabKeys);
+	}
+
+	boolean isPinnedTabKey(final Component tabKey) {
+		return isPinnedTab(tabKey);
+	}
+
 	void setNextTabInsertIndex(final int index) {
 		nextTabInsertIndex = index;
 	}

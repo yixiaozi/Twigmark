@@ -196,6 +196,21 @@ public final class MapViewTabOrder {
 		return tabs.getAllTabKeysInOrder();
 	}
 
+	/** Visible bottom tabs in strip order, with pinned tabs first. */
+	@SuppressWarnings("unchecked")
+	public static List getVisibleTabKeysInOrder() {
+		final MapViewTabs tabs = MapViewTabs.getInstance();
+		if (tabs == null) {
+			return Collections.emptyList();
+		}
+		return tabs.getVisibleTabKeysInOrder();
+	}
+
+	public static boolean isPinnedTab(final Component tabKey) {
+		final MapViewTabs tabs = MapViewTabs.getInstance();
+		return tabs != null && tabs.isPinnedTabKey(tabKey);
+	}
+
 	/** Select a bottom tab by its key (MapView or {@link org.freeplane.features.ui.IDocumentTabView}). */
 	public static void selectTabKey(final Component tabKey) {
 		final MapViewTabs tabs = MapViewTabs.getInstance();

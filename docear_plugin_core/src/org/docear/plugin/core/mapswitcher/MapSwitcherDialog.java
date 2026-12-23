@@ -9,10 +9,13 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.FontMetrics;
+import java.awt.Frame;
 import java.awt.GraphicsEnvironment;
+import java.awt.KeyEventDispatcher;
+import java.awt.KeyboardFocusManager;
 import java.awt.Rectangle;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
-import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -74,12 +77,17 @@ final class MapSwitcherDialog extends JDialog {
 	private boolean closing;
 	/** Columns in the first wrapped row; recomputed after layout. */
 	private int columnsPerRow = 1;
+	private KeyEventDispatcher keyDispatcher;
 
 	MapSwitcherDialog() {
-		super((java.awt.Frame) null, "", false);
+		super(ownerFrame(), "", false);
 		setUndecorated(true);
 		setAlwaysOnTop(true);
+		setFocusable(true);
+		setFocusableWindowState(true);
+		setAutoRequestFocus(true);
 		buildUi();
+		installKeyDispatcher();
 		setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
 		getRootPane().setBorder(BorderFactory.createLineBorder(HAIRLINE, 1));
 		org.docear.plugin.core.ui.FloatingPanelDismiss.install(this, MapSwitcherAction.KEY);
@@ -93,6 +101,7 @@ final class MapSwitcherDialog extends JDialog {
 			@Override
 			public void windowClosed(final WindowEvent e) {
 				closedAt = System.currentTimeMillis();
+				removeKeyDispatcher();
 				if (current == MapSwitcherDialog.this) {
 					current = null;
 				}
@@ -165,40 +174,84 @@ final class MapSwitcherDialog extends JDialog {
 		});
 		getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
 		        KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, KeyEvent.ALT_DOWN_MASK), "mapswitch.right");
+	}
 
-		addKeyListener(new KeyAdapter() {
-			@Override
-			public void keyPressed(final KeyEvent e) {
-				if (e.getKeyCode() == KeyEvent.VK_LEFT) {
-					moveSelection(-1);
-					e.consume();
-				}
-				else if (e.getKeyCode() == KeyEvent.VK_RIGHT) {
-					moveSelection(1);
-					e.consume();
-				}
-				else if (e.getKeyCode() == KeyEvent.VK_UP) {
-					moveVertical(-1);
-					e.consume();
-				}
-				else if (e.getKeyCode() == KeyEvent.VK_DOWN) {
-					moveVertical(1);
-					e.consume();
-				}
-				else if (e.getKeyCode() == KeyEvent.VK_ENTER) {
-					activateSelected();
-					e.consume();
-				}
-				else if (e.getKeyCode() == KeyEvent.VK_DELETE || e.getKeyCode() == KeyEvent.VK_BACK_SPACE) {
-					closeSelected();
-					e.consume();
-				}
-				else if (e.getKeyCode() == KeyEvent.VK_ESCAPE) {
-					dispose();
-					e.consume();
-				}
+	private static Frame ownerFrame() {
+		try {
+			final Controller controller = Controller.getCurrentController();
+			if (controller != null && controller.getViewController() != null) {
+				return controller.getViewController().getFrame();
 			}
-		});
+		}
+		catch (Exception ignored) {
+		}
+		return null;
+	}
+
+	private void installKeyDispatcher() {
+		keyDispatcher = new KeyEventDispatcher() {
+			public boolean dispatchKeyEvent(final KeyEvent e) {
+				if (!switcherOwnsInput()) {
+					return false;
+				}
+				if (!isSwitcherKey(e)) {
+					return false;
+				}
+				if (e.getID() == KeyEvent.KEY_PRESSED) {
+					handleSwitcherKey(e.getKeyCode());
+				}
+				e.consume();
+				return true;
+			}
+		};
+		KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(keyDispatcher);
+	}
+
+	private void removeKeyDispatcher() {
+		if (keyDispatcher != null) {
+			KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keyDispatcher);
+			keyDispatcher = null;
+		}
+	}
+
+	/** The panel stays in charge while it is open, even if the main window took focus. */
+	private boolean switcherOwnsInput() {
+		if (closing || !isShowing()) {
+			return false;
+		}
+		final Window active = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+		return active == null || active == this || active == getOwner();
+	}
+
+	private static boolean isSwitcherKey(final KeyEvent e) {
+		final int code = e.getKeyCode();
+		return code == KeyEvent.VK_LEFT || code == KeyEvent.VK_RIGHT || code == KeyEvent.VK_UP
+		        || code == KeyEvent.VK_DOWN || code == KeyEvent.VK_ENTER || code == KeyEvent.VK_DELETE
+		        || code == KeyEvent.VK_BACK_SPACE || code == KeyEvent.VK_ESCAPE;
+	}
+
+	private void handleSwitcherKey(final int code) {
+		if (code == KeyEvent.VK_LEFT) {
+			moveSelection(-1);
+		}
+		else if (code == KeyEvent.VK_RIGHT) {
+			moveSelection(1);
+		}
+		else if (code == KeyEvent.VK_UP) {
+			moveVertical(-1);
+		}
+		else if (code == KeyEvent.VK_DOWN) {
+			moveVertical(1);
+		}
+		else if (code == KeyEvent.VK_ENTER) {
+			activateSelected();
+		}
+		else if (code == KeyEvent.VK_DELETE || code == KeyEvent.VK_BACK_SPACE) {
+			closeSelected();
+		}
+		else if (code == KeyEvent.VK_ESCAPE) {
+			dispose();
+		}
 	}
 
 	private void bindKey(final int keyCode, final String name, final Runnable action) {
@@ -225,7 +278,10 @@ final class MapSwitcherDialog extends JDialog {
 		final IDocumentTabView activeDoc = DocumentTabSupport.getActiveDocumentView();
 		int activeIndex = 0;
 
-		final List tabKeys = MapViewTabOrder.getAllTabKeysInOrder();
+		List tabKeys = MapViewTabOrder.getVisibleTabKeysInOrder();
+		if (tabKeys == null || tabKeys.isEmpty()) {
+			tabKeys = MapViewTabOrder.getAllTabKeysInOrder();
+		}
 		if (tabKeys != null) {
 			for (int i = 0; i < tabKeys.size(); i++) {
 				final Object keyObj = tabKeys.get(i);
@@ -295,7 +351,7 @@ final class MapSwitcherDialog extends JDialog {
 			if (title == null || title.length() == 0) {
 				return null;
 			}
-			return new Entry(tabKey, title, activeDoc == doc);
+			return new Entry(tabKey, pinnedTitle(tabKey, title), activeDoc == doc);
 		}
 		if (tabKey instanceof MapView) {
 			final MapView mapView = (MapView) tabKey;
@@ -304,7 +360,7 @@ final class MapSwitcherDialog extends JDialog {
 				return null;
 			}
 			final boolean active = activeDoc == null && mapView == activeMap;
-			return new Entry(mapView, formatMapTitle(name), active);
+			return new Entry(mapView, pinnedTitle(mapView, formatMapTitle(name)), active);
 		}
 		return null;
 	}
@@ -371,27 +427,80 @@ final class MapSwitcherDialog extends JDialog {
 		if (entries.isEmpty()) {
 			return;
 		}
-		refreshColumnsPerRow();
-		final int cols = Math.max(1, columnsPerRow);
-		final int size = entries.size();
-		int next = selectedIndex + rowDelta * cols;
-		if (next < 0) {
-			final int col = selectedIndex % cols;
-			final int lastRowStart = (size - 1) / cols * cols;
-			next = Math.min(size - 1, lastRowStart + col);
-		}
-		else if (next >= size) {
-			next = selectedIndex % cols;
-			if (next >= size) {
-				next = size - 1;
-			}
-		}
-		if (next == selectedIndex) {
+		validate();
+		strip.doLayout();
+		final int count = Math.min(entries.size(), strip.getComponentCount());
+		if (count <= 1 || selectedIndex < 0 || selectedIndex >= count) {
 			return;
 		}
-		selectedIndex = next;
+		final Rectangle current = strip.getComponent(selectedIndex).getBounds();
+		final int currentMidX = current.x + current.width / 2;
+		final int currentMidY = current.y + current.height / 2;
+		int best = nearestInDirection(count, currentMidX, currentMidY, rowDelta);
+		if (best < 0) {
+			best = nearestWrapped(count, currentMidX, rowDelta);
+		}
+		if (best < 0 || best == selectedIndex) {
+			return;
+		}
+		selectedIndex = best;
 		rebuildCards();
 		packAndLayout();
+	}
+
+	private int nearestInDirection(final int count, final int currentMidX, final int currentMidY, final int rowDelta) {
+		int best = -1;
+		int bestScore = Integer.MAX_VALUE;
+		for (int i = 0; i < count; i++) {
+			if (i == selectedIndex) {
+				continue;
+			}
+			final Rectangle bounds = strip.getComponent(i).getBounds();
+			final int midY = bounds.y + bounds.height / 2;
+			if (rowDelta > 0 && midY <= currentMidY + 2) {
+				continue;
+			}
+			if (rowDelta < 0 && midY >= currentMidY - 2) {
+				continue;
+			}
+			final int dy = Math.abs(midY - currentMidY);
+			final int dx = Math.abs(bounds.x + bounds.width / 2 - currentMidX);
+			final int score = dy * 10000 + dx;
+			if (score < bestScore) {
+				bestScore = score;
+				best = i;
+			}
+		}
+		return best;
+	}
+
+	private int nearestWrapped(final int count, final int currentMidX, final int rowDelta) {
+		int edgeY = rowDelta > 0 ? Integer.MAX_VALUE : Integer.MIN_VALUE;
+		for (int i = 0; i < count; i++) {
+			final Rectangle bounds = strip.getComponent(i).getBounds();
+			final int midY = bounds.y + bounds.height / 2;
+			if (rowDelta > 0) {
+				edgeY = Math.min(edgeY, midY);
+			}
+			else {
+				edgeY = Math.max(edgeY, midY);
+			}
+		}
+		int best = -1;
+		int bestDx = Integer.MAX_VALUE;
+		for (int i = 0; i < count; i++) {
+			final Rectangle bounds = strip.getComponent(i).getBounds();
+			final int midY = bounds.y + bounds.height / 2;
+			if (Math.abs(midY - edgeY) > 2) {
+				continue;
+			}
+			final int dx = Math.abs(bounds.x + bounds.width / 2 - currentMidX);
+			if (dx < bestDx) {
+				bestDx = dx;
+				best = i;
+			}
+		}
+		return best;
 	}
 
 	private void refreshColumnsPerRow() {
@@ -501,7 +610,6 @@ final class MapSwitcherDialog extends JDialog {
 			dispose();
 			return;
 		}
-		toFront();
 		focusRoot();
 	}
 
@@ -551,10 +659,35 @@ final class MapSwitcherDialog extends JDialog {
 	private void focusRoot() {
 		SwingUtilities.invokeLater(new Runnable() {
 			public void run() {
-				requestFocusInWindow();
-				getRootPane().requestFocusInWindow();
+				restoreSwitcherFocus();
+				SwingUtilities.invokeLater(new Runnable() {
+					public void run() {
+						restoreSwitcherFocus();
+					}
+				});
 			}
 		});
+	}
+
+	private void restoreSwitcherFocus() {
+		if (!isDisplayable() || !isVisible() || closing) {
+			return;
+		}
+		final Window active = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+		if (active != null && active != this && active != getOwner()) {
+			return;
+		}
+		setAlwaysOnTop(true);
+		toFront();
+		requestFocus();
+		getRootPane().requestFocusInWindow();
+	}
+
+	private static String pinnedTitle(final Component tabKey, final String title) {
+		if (title == null) {
+			return "";
+		}
+		return MapViewTabOrder.isPinnedTab(tabKey) ? "● " + title : title;
 	}
 
 	private static Font preferUiFont(final float size) {
@@ -587,7 +720,7 @@ final class MapSwitcherDialog extends JDialog {
 		if (controller == null || controller.getMapViewManager() == null) {
 			return;
 		}
-		final List tabKeys = MapViewTabOrder.getAllTabKeysInOrder();
+		final List tabKeys = MapViewTabOrder.getVisibleTabKeysInOrder();
 		final List views = controller.getMapViewManager().getMapViewVector();
 		final boolean hasTabs = tabKeys != null && !tabKeys.isEmpty();
 		final boolean hasMaps = views != null && !views.isEmpty();
