@@ -66,6 +66,7 @@ final class UncommittedFilesPopup {
 	private boolean installed;
 	/** Config rows stay hidden until the user clicks the section header. */
 	private boolean configSectionExpanded;
+	private java.util.Set unsynced = java.util.Collections.emptySet();
 
 	void install(final Component band) {
 		anchor = band;
@@ -147,6 +148,13 @@ final class UncommittedFilesPopup {
 		return new int[] { added, deleted, modified };
 	}
 
+	void setUnsynced(final java.util.Set paths) {
+		unsynced = paths == null ? java.util.Collections.emptySet() : paths;
+		if (list != null) {
+			list.repaint();
+		}
+	}
+
 	void setDelta(final TwigmarkSyncSnapshot.Delta next) {
 		delta = next == null ? new TwigmarkSyncSnapshot.Delta(false, 0) : next;
 		if (window != null && window.isVisible()) {
@@ -159,7 +167,7 @@ final class UncommittedFilesPopup {
 			hide();
 			return;
 		}
-		if (anchor == null || !anchor.isShowing() || delta.changes.isEmpty()) {
+		if (anchor == null || !anchor.isShowing() || delta.changes.isEmpty() || !hasVisibleRows()) {
 			hide();
 			return;
 		}
@@ -262,7 +270,7 @@ final class UncommittedFilesPopup {
 				final int action = hovered instanceof TwigmarkSyncSnapshot.Change ? actionAt(e.getPoint(), row) : 0;
 				list.setCursor(action == 0 ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
 				if (row >= 0 && model.getElementAt(row) instanceof TwigmarkSyncSnapshot.Change) {
-					list.setToolTipText(((TwigmarkSyncSnapshot.Change) model.getElementAt(row)).label());
+					list.setToolTipText(((TwigmarkSyncSnapshot.Change) model.getElementAt(row)).toString());
 				}
 				else if (row >= 0 && model.getElementAt(row) instanceof SectionHeader
 				        && ((SectionHeader) model.getElementAt(row)).collapsible) {
@@ -312,15 +320,50 @@ final class UncommittedFilesPopup {
 		filePane.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
 		body.add(filePane, BorderLayout.CENTER);
 		window.getContentPane().add(body);
-		window.setSize(860, 80);
+		window.setSize(980, 80);
 	}
 
 	void setNodeCounts(final Map counts) {
 		nodeByPath = counts == null ? new HashMap() : counts;
 		nodeReady = counts != null;
-		if (list != null) {
+		if (window != null && window.isVisible()) {
+			if (!hasVisibleRows()) {
+				hide();
+				return;
+			}
+			fill();
+			final int rows = model.getSize();
+			final int height = Math.min(MAX_POPUP_HEIGHT, 24 + Math.max(rows, 1) * ROW_HEIGHT);
+			window.setSize(window.getWidth(), height);
+		}
+		else if (list != null) {
 			list.repaint();
 		}
+	}
+
+	/** Modified maps stay hidden when add, delete, and edit counts are all zero. */
+	boolean unchangedNodeMap(final TwigmarkSyncSnapshot.Change change) {
+		if (!nodeReady || change == null || change.directory || !"修改".equals(change.kind)) {
+			return false;
+		}
+		if (change.path == null || !change.path.toLowerCase().endsWith(".mm")) {
+			return false;
+		}
+		final int[] count = (int[]) nodeByPath.get(change.path);
+		if (count == null || count.length < 3 || count[0] != 0 || count[1] != 0 || count[2] != 0) {
+			return false;
+		}
+		return count.length < 4 || count[3] == 0;
+	}
+
+	private boolean hasVisibleRows() {
+		for (int i = 0; i < delta.changes.size(); i++) {
+			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) delta.changes.get(i);
+			if (!unchangedNodeMap(change)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private String rowName(final Object value) {
@@ -346,17 +389,21 @@ final class UncommittedFilesPopup {
 			return "";
 		}
 		final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) value;
+		final String sync = unsynced.contains(change.path) ? "未同步" : "已同步";
 		if (change.directory || !change.path.toLowerCase().endsWith(".mm")) {
-			return "";
+			return sync;
 		}
 		if (!nodeReady) {
-			return "…";
+			return sync + "    …";
 		}
 		final int[] count = (int[]) nodeByPath.get(change.path);
 		if (count == null) {
-			return "";
+			return sync;
 		}
-		return "新增 " + count[0] + "    删除 " + count[1] + "    修改 " + count[2];
+		if (count.length > 3 && count[3] != 0 && count[0] == 0 && count[1] == 0 && count[2] == 0) {
+			return sync + "    加密内容有变化";
+		}
+		return sync + "    新增 " + count[0] + "    删除 " + count[1] + "    修改 " + count[2];
 	}
 
 	private void fill() {
@@ -368,6 +415,9 @@ final class UncommittedFilesPopup {
 		final java.util.List others = new java.util.ArrayList();
 		for (int i = 0; i < delta.changes.size(); i++) {
 			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) delta.changes.get(i);
+			if (unchangedNodeMap(change)) {
+				continue;
+			}
 			if (isConfigPath(change.path)) {
 				configs.add(change);
 			}

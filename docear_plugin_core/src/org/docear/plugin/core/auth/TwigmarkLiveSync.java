@@ -12,14 +12,12 @@ import org.freeplane.features.mode.ModeController;
 
 /**
  * After a map is saved, publish only the changed files. A history version is
- * written later, when editing has been quiet, or when the app closes.
+ * written only when the user clicks 提交.
  */
 public final class TwigmarkLiveSync {
 	private static final long PUBLISH_DELAY_MS = 8000L;
-	private static final long CHECKPOINT_DELAY_MS = 180000L;
 	private static final Timer TIMER = new Timer("twigmark-live-sync", true);
 	private static TimerTask publishTask;
-	private static TimerTask checkpointTask;
 	private static boolean installed;
 	private static boolean publishing;
 
@@ -58,22 +56,20 @@ public final class TwigmarkLiveSync {
 		}
 		publishTask = new TimerTask() {
 			public void run() {
-				publishNow(false);
+				publishNow();
 			}
 		};
 		TIMER.schedule(publishTask, PUBLISH_DELAY_MS);
 	}
 
-	/** Publish pending files and freeze a version. Used when the app is closing. */
+	/** Publish pending files. Closing the app does not create a history version. */
 	public static void flushOnExit() {
-		publishNow(true);
+		publishNow();
 	}
 
-	private static void publishNow(final boolean checkpoint) {
+	private static void publishNow() {
 		if (!TwigmarkAuthClient.isSignedIn() || TwigmarkSyncActivity.isRunning()) {
-			if (!checkpoint) {
-				noteLocalChange();
-			}
+			noteLocalChange();
 			return;
 		}
 		synchronized (TwigmarkLiveSync.class) {
@@ -92,13 +88,7 @@ public final class TwigmarkLiveSync {
 			if (head.live && head.revision != TwigmarkSyncSnapshot.lastRevision()) {
 				client.mergePull(root, null);
 			}
-			final TwigmarkAuthClient.SyncResult published = client.publishLive(root, false, null);
-			if (published.entryCount > 0 || checkpoint) {
-				scheduleCheckpoint();
-			}
-			if (checkpoint) {
-				client.checkpoint("关闭前保存");
-			}
+			client.publishLive(root, false, null);
 		}
 		catch (Exception ex) {
 			LogUtils.warn("Twigmark live sync failed: " + (ex.getMessage() == null ? ex.getClass().getSimpleName()
@@ -111,25 +101,4 @@ public final class TwigmarkLiveSync {
 		}
 	}
 
-	private static synchronized void scheduleCheckpoint() {
-		if (checkpointTask != null) {
-			checkpointTask.cancel();
-		}
-		checkpointTask = new TimerTask() {
-			public void run() {
-				if (TwigmarkSyncActivity.isRunning()) {
-					scheduleCheckpoint();
-					return;
-				}
-				try {
-					new TwigmarkAuthClient().checkpoint("暂停编辑后保存");
-				}
-				catch (Exception ex) {
-					LogUtils.warn("Twigmark checkpoint failed: " + (ex.getMessage() == null ? ex.getClass().getSimpleName()
-					        : ex.getMessage()));
-				}
-			}
-		};
-		TIMER.schedule(checkpointTask, CHECKPOINT_DELAY_MS);
-	}
 }

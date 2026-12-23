@@ -113,6 +113,10 @@ public final class McpFinanceService {
 				}
 				final NodeModel node = FinanceLedgerService.addTransaction(amount, flow, dateYmd, category, account,
 						accountTo, merchant, note);
+				if (node != null) {
+					McpNodeMarks.markAdded(node);
+					saveFinanceMap();
+				}
 				if (node == null) {
 					data.put("ok", JsonValue.ofBoolean(false));
 					data.put("message", JsonValue.ofString(
@@ -465,6 +469,13 @@ public final class McpFinanceService {
 			data.put("message", JsonValue.ofString(kind + " write failed"));
 			return JsonValue.ofMap(data).toJson();
 		}
+		if ("category".equals(kind) || "account".equals(kind)) {
+			McpNodeMarks.markAdded(node);
+		}
+		else {
+			McpNodeMarks.markModified(node);
+		}
+		saveFinanceMap();
 		data.put("ok", JsonValue.ofBoolean(true));
 		data.put("kind", JsonValue.ofString(kind));
 		data.put("mapFile", JsonValue.ofString(absMapPath()));
@@ -490,6 +501,21 @@ public final class McpFinanceService {
 		}
 		final String today = FinanceAttributes.todayYmd();
 		return today.length() >= 7 ? today.substring(0, 7) : today;
+	}
+
+	private static void saveFinanceMap() {
+		try {
+			final MapModel map = FinanceLedgerService.preferOpenFinanceMapPublic();
+			final File file = FinanceLedgerService.resolveFinanceMapFile();
+			if (map != null && file != null) {
+				final org.freeplane.features.url.mindmapmode.MFileManager fileManager =
+						(org.freeplane.features.url.mindmapmode.MFileManager) org.freeplane.features.url.mindmapmode.MFileManager
+								.getController();
+				fileManager.save(map, file);
+			}
+		}
+		catch (Exception ignored) {
+		}
 	}
 
 	private static String absMapPath() {

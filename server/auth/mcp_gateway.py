@@ -248,7 +248,7 @@ def _initialize(params: dict[str, Any]) -> dict[str, Any]:
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "twigmark", "version": "1.0.0"},
-        "instructions": "这是该账号已经同步到 Twigmark 网站的资料库。路径用相对路径。写入和删除会生成一次提交，桌面端下次拉取会跟上。",
+            "instructions": "这是该账号已经同步到 Twigmark 网站的资料库。路径用相对路径。写入和删除只更新当前内容，不生成版本。桌面端会跟上，版本要等提交。",
     }
 
 
@@ -391,13 +391,13 @@ def _write_text(auth, user_id: str, path: str, content: str, message: str) -> di
     raw = content.encode("utf-8")
     if len(raw) > MAX_READ_BYTES:
         raise ValueError("单次写入不超过 200KB")
-    commit = auth.change_account_file(user_id, path, raw, message or "mcp write")
-    return {"path": path, "commitId": commit.get("id"), "entryCount": commit.get("entryCount")}
+    published = auth.change_account_file_live(user_id, path, raw)
+    return {"path": path, "revision": published.get("revision"), "changed": published.get("changed")}
 
 
 def _delete(auth, user_id: str, path: str) -> dict[str, Any]:
-    commit = auth.change_account_file(user_id, path, None, "mcp delete")
-    return {"path": path, "commitId": commit.get("id"), "deleted": True}
+    published = auth.change_account_file_live(user_id, path, None)
+    return {"path": path, "revision": published.get("revision"), "deleted": True}
 
 
 def _status(auth, user_id: str) -> dict[str, Any]:

@@ -662,11 +662,7 @@ public final class TwigmarkAuthClient {
 		if (head.revision != TwigmarkSyncSnapshot.lastRevision()) {
 			mergePull(localRoot, progress);
 		}
-		final TwigmarkSyncSnapshot.Delta delta = TwigmarkSyncSnapshot.compare(localRoot);
-		if (!delta.hasBaseline || delta.changes.isEmpty()) {
-			return new SyncResult(TwigmarkSyncSnapshot.lastCommitId(), 0, 0, 0);
-		}
-		final Map baseline = TwigmarkSyncSnapshot.fingerprints();
+		final Map liveHashes = liveHashIndex();
 		final Map current = new HashMap();
 		final List files = listSyncFiles(localRoot);
 		for (int i = 0; i < files.size(); i++) {
@@ -686,10 +682,6 @@ public final class TwigmarkAuthClient {
 			final Map.Entry item = (Map.Entry) currentIt.next();
 			final String rel = String.valueOf(item.getKey());
 			final File file = (File) item.getValue();
-			final String fingerprint = file.length() + ":" + file.lastModified();
-			if (fingerprint.equals(baseline.get(rel))) {
-				continue;
-			}
 			if (!includeKept && wasKept(rel)) {
 				skipped++;
 				continue;
@@ -698,35 +690,26 @@ public final class TwigmarkAuthClient {
 				skipped++;
 				continue;
 			}
-			String hash;
-			long size = file.length();
-			try {
-				hash = sha256File(file);
-				final File unchanged = unchangedMapBlob(file, rel, hash);
-				if (unchanged != null) {
-					hash = sha256File(unchanged);
-					size = unchanged.length();
-					hashToFile.put(hash, unchanged);
-				}
-			}
-			catch (IOException ex) {
+			final String hash = TwigmarkSyncSnapshot.cachedHash(localRoot, file);
+			if (hash == null) {
 				skipped++;
 				continue;
 			}
-			final String baseHash = TwigmarkSyncSnapshot.baseHash(commitId, rel);
-			if (hash.equals(baseHash)) {
+			final Object remote = liveHashes.get(rel);
+			if (remote != null && hash.equals(String.valueOf(remote))) {
 				syncedFiles.add(file);
 				continue;
 			}
 			if (!hashToFile.containsKey(hash)) {
 				hashToFile.put(hash, file);
 			}
-			changes.add("{\"path\":\"" + jsonEscape(rel) + "\",\"blobHash\":\"" + hash + "\",\"size\":" + size + "}");
+			changes.add("{\"path\":\"" + jsonEscape(rel) + "\",\"blobHash\":\"" + hash + "\",\"size\":" + file.length()
+			        + "}");
 			syncedFiles.add(file);
 		}
-		final Iterator baseIt = baseline.keySet().iterator();
-		while (baseIt.hasNext()) {
-			final String rel = String.valueOf(baseIt.next());
+		final Iterator liveIt = liveHashes.keySet().iterator();
+		while (liveIt.hasNext()) {
+			final String rel = String.valueOf(liveIt.next());
 			if (!current.containsKey(rel)) {
 				if (!includeKept && wasKept(rel)) {
 					skipped++;
@@ -801,6 +784,7 @@ public final class TwigmarkAuthClient {
 		if (previous.length() > 0 && nextId.length() > 0 && !previous.equals(nextId)) {
 			TwigmarkSyncSnapshot.retargetBase(previous, nextId);
 		}
+		TwigmarkSyncSnapshot.rememberVersionFromLocal(MindMapDataRootResolver.getWorkingDirectory(), nextId);
 		invalidateCommittedIndex();
 		return new SyncResult(nextId, 0, 0, 0);
 	}
@@ -867,6 +851,47 @@ public final class TwigmarkAuthClient {
 			cursor = next;
 		}
 		return remoteEntries;
+	}
+
+	/** Paths whose local bytes differ from the server's current tree. */
+	public java.util.Set unsyncedPaths(final File root) throws IOException {
+		final java.util.Set unsynced = new HashSet();
+		if (root == null || !root.isDirectory()) {
+			return unsynced;
+		}
+		final Map liveHashes = liveHashIndex();
+		final List files = listSyncFiles(root);
+		final Map local = new HashMap();
+		for (int i = 0; i < files.size(); i++) {
+			final File file = (File) files.get(i);
+			final String rel = syncRelativePath(root, file);
+			local.put(rel, file);
+			final String hash = TwigmarkSyncSnapshot.cachedHash(root, file);
+			final Object remote = liveHashes.get(rel);
+			if (hash == null || remote == null || !hash.equals(String.valueOf(remote))) {
+				unsynced.add(rel);
+			}
+		}
+		final Iterator liveIt = liveHashes.keySet().iterator();
+		while (liveIt.hasNext()) {
+			final String rel = String.valueOf(liveIt.next());
+			if (!local.containsKey(rel)) {
+				unsynced.add(rel);
+			}
+		}
+		return unsynced;
+	}
+
+	private Map liveHashIndex() throws IOException {
+		final List entries = fetchTree(true, "");
+		final Map index = new HashMap();
+		for (int i = 0; i < entries.size(); i++) {
+			final TreeEntry entry = (TreeEntry) entries.get(i);
+			if (entry != null && entry.path != null && entry.blobHash != null) {
+				index.put(entry.path, entry.blobHash);
+			}
+		}
+		return index;
 	}
 
 	private Map loadCurrentIndex(final String commitId) throws IOException {
@@ -1186,6 +1211,31 @@ public final class TwigmarkAuthClient {
 
 	private byte[] downloadBlob(final String hash) throws IOException {
 		return requestRaw("GET", "/api/sync/blob/" + hash, null, requireToken(), null);
+	}
+
+	static String hashFile(final File file) throws IOException {
+		return sha256File(file);
+	}
+
+	/**
+	 * Compare the working folder with the last history version, not the live tree.
+	 * The ribbon uses this so a live sync does not hide uncommitted file counts.
+	 */
+	public TwigmarkSyncSnapshot.Delta compareToLastVersion(final File root) throws IOException {
+		final HeadState head = fetchHead();
+		Map hashes = TwigmarkSyncSnapshot.versionHashes(head.id);
+		if (hashes.isEmpty() && head.id != null && head.id.length() > 0) {
+			final List entries = fetchTree(false, head.id);
+			hashes = new HashMap();
+			for (int i = 0; i < entries.size(); i++) {
+				final TreeEntry entry = (TreeEntry) entries.get(i);
+				if (entry != null && entry.path != null && entry.blobHash != null) {
+					hashes.put(entry.path, entry.blobHash);
+				}
+			}
+			TwigmarkSyncSnapshot.rememberVersionHashes(head.id, hashes);
+		}
+		return TwigmarkSyncSnapshot.compareToHashes(root, hashes);
 	}
 
 	private static String sha256File(final File file) throws IOException {

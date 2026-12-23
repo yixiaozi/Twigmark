@@ -206,9 +206,7 @@ public final class McpPomodoroService {
 				else {
 					throw new IllegalArgumentException("Unknown action: " + action);
 				}
-				if (session.isHeadlessLoad()) {
-					session.save();
-				}
+				session.save();
 				final Map<String, JsonValue> data = new LinkedHashMap<String, JsonValue>();
 				data.put("ok", JsonValue.ofBoolean(true));
 				data.put("action", JsonValue.ofString(action));

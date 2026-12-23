@@ -1048,6 +1048,291 @@ public final class TwigmarkSyncSnapshot {
 		return null;
 	}
 
+	/** Hashes of the last history version. Live publishes do not rewrite this file. */
+	public static synchronized Map versionHashes(final String commitId) {
+		final Map hashes = new HashMap();
+		final File store = versionFile();
+		if (store == null || !store.isFile() || commitId == null || commitId.length() == 0) {
+			return hashes;
+		}
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line = reader.readLine();
+			if (line == null || !line.startsWith("#commit\t")
+			        || !commitId.equals(line.substring("#commit\t".length()).trim())) {
+				return hashes;
+			}
+			while ((line = reader.readLine()) != null) {
+				final int tab = line.indexOf('\t');
+				if (tab <= 0) {
+					continue;
+				}
+				final String rest = line.substring(tab + 1);
+				final int next = rest.indexOf('\t');
+				hashes.put(line.substring(0, tab), next < 0 ? rest.trim() : rest.substring(0, next).trim());
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return hashes;
+	}
+
+	public static synchronized String versionHash(final String commitId, final String path) {
+		final Object hash = versionHashes(commitId).get(path);
+		return hash == null ? null : String.valueOf(hash);
+	}
+
+	public static synchronized void rememberVersionHashes(final String commitId, final Map hashes) {
+		writeVersion(commitId, hashes, null);
+	}
+
+	/** Record the files on disk as the new history version. */
+	public static synchronized void rememberVersionFromLocal(final File root, final String commitId) {
+		if (root == null || !root.isDirectory() || commitId == null || commitId.length() == 0) {
+			return;
+		}
+		final Map hashes = new HashMap();
+		final Map prints = new HashMap();
+		final List files = TwigmarkAuthClient.listSyncFiles(root);
+		for (int i = 0; i < files.size(); i++) {
+			final File file = (File) files.get(i);
+			if (file == null || !file.isFile()) {
+				continue;
+			}
+			try {
+				final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
+				hashes.put(path, TwigmarkAuthClient.hashFile(file));
+				prints.put(path, file.length() + ":" + file.lastModified());
+			}
+			catch (Exception ignored) {
+			}
+		}
+		writeVersion(commitId, hashes, prints);
+	}
+
+	/** SHA-256 of a local file, reused while size and time stay the same. */
+	public static synchronized String cachedHash(final File root, final File file) {
+		if (root == null || file == null || !file.isFile()) {
+			return null;
+		}
+		final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
+		final String print = file.length() + ":" + file.lastModified();
+		final Map cached = readVersionCache();
+		final Object cachedLine = cached.get(path);
+		if (cachedLine != null) {
+			final String text = String.valueOf(cachedLine);
+			final int tab = text.indexOf('\t');
+			if (tab > 0 && print.equals(text.substring(tab + 1))) {
+				return text.substring(0, tab);
+			}
+		}
+		try {
+			final String hash = TwigmarkAuthClient.hashFile(file);
+			cached.put(path, hash + "\t" + print);
+			writeVersionCache(cached);
+			return hash;
+		}
+		catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	/** Compare local files with the hashes of one history version. */
+	public static synchronized Delta compareToHashes(final File root, final Map versionHashes) {
+		if (root == null || !root.isDirectory() || versionHashes == null) {
+			return new Delta(false, 0);
+		}
+		final Map currentHashes = new HashMap();
+		final Map cached = readVersionCache();
+		final List files = TwigmarkAuthClient.listSyncFiles(root);
+		for (int i = 0; i < files.size(); i++) {
+			final File file = (File) files.get(i);
+			if (file == null || !file.isFile()) {
+				continue;
+			}
+			final String path = TwigmarkAuthClient.syncRelativePath(root, file).replace('\t', ' ');
+			final String print = file.length() + ":" + file.lastModified();
+			final Object cachedLine = cached.get(path);
+			String hash = null;
+			if (cachedLine != null) {
+				final String text = String.valueOf(cachedLine);
+				final int tab = text.indexOf('\t');
+				if (tab > 0 && print.equals(text.substring(tab + 1))) {
+					hash = text.substring(0, tab);
+				}
+			}
+			if (hash == null) {
+				try {
+					hash = TwigmarkAuthClient.hashFile(file);
+				}
+				catch (Exception ignored) {
+					continue;
+				}
+			}
+			currentHashes.put(path, hash);
+			cached.put(path, hash + "\t" + print);
+		}
+		writeVersionCache(cached);
+		final List changes = new ArrayList();
+		final Iterator currentIt = currentHashes.entrySet().iterator();
+		while (currentIt.hasNext()) {
+			final Map.Entry entry = (Map.Entry) currentIt.next();
+			final Object previous = versionHashes.get(entry.getKey());
+			if (previous == null) {
+				changes.add(new Change("新增", String.valueOf(entry.getKey())));
+			}
+			else if (!entry.getValue().equals(previous)) {
+				changes.add(new Change("修改", String.valueOf(entry.getKey())));
+			}
+		}
+		final Iterator versionIt = versionHashes.keySet().iterator();
+		while (versionIt.hasNext()) {
+			final Object key = versionIt.next();
+			if (!currentHashes.containsKey(key)) {
+				changes.add(new Change("删除", String.valueOf(key)));
+			}
+		}
+		final List folded = foldRenames(changes, versionHashes, currentHashes, root);
+		final List lines = new ArrayList();
+		for (int i = 0; i < folded.size(); i++) {
+			lines.add(((Change) folded.get(i)).label());
+		}
+		Collections.sort(lines);
+		Collections.sort(folded, new java.util.Comparator() {
+			public int compare(final Object a, final Object b) {
+				return ((Change) a).label().compareTo(((Change) b).label());
+			}
+		});
+		return new Delta(true, lines.size(), lines, folded);
+	}
+
+	private static Map readVersionCache() {
+		final Map map = new HashMap();
+		final File store = versionCacheFile();
+		if (store == null || !store.isFile()) {
+			return map;
+		}
+		BufferedReader reader = null;
+		try {
+			reader = new BufferedReader(new InputStreamReader(new FileInputStream(store), "UTF-8"));
+			String line;
+			while ((line = reader.readLine()) != null) {
+				final int tab = line.indexOf('\t');
+				if (tab <= 0) {
+					continue;
+				}
+				map.put(line.substring(0, tab), line.substring(tab + 1));
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (reader != null) {
+				try {
+					reader.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+		return map;
+	}
+
+	private static void writeVersionCache(final Map cached) {
+		final File store = versionCacheFile();
+		if (store == null) {
+			return;
+		}
+		BufferedWriter writer = null;
+		try {
+			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
+			final Iterator it = cached.entrySet().iterator();
+			while (it.hasNext()) {
+				final Map.Entry entry = (Map.Entry) it.next();
+				writer.write(String.valueOf(entry.getKey()));
+				writer.write('\t');
+				writer.write(String.valueOf(entry.getValue()));
+				writer.newLine();
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (writer != null) {
+				try {
+					writer.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+	}
+
+	private static void writeVersion(final String commitId, final Map hashes, final Map prints) {
+		final File store = versionFile();
+		if (store == null) {
+			return;
+		}
+		BufferedWriter writer = null;
+		try {
+			writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(store), "UTF-8"));
+			writer.write("#commit\t");
+			writer.write(commitId == null ? "" : commitId);
+			writer.newLine();
+			if (hashes != null) {
+				final Iterator it = hashes.entrySet().iterator();
+				while (it.hasNext()) {
+					final Map.Entry entry = (Map.Entry) it.next();
+					writer.write(String.valueOf(entry.getKey()));
+					writer.write('\t');
+					writer.write(String.valueOf(entry.getValue()));
+					if (prints != null && prints.get(entry.getKey()) != null) {
+						writer.write('\t');
+						writer.write(String.valueOf(prints.get(entry.getKey())));
+					}
+					writer.newLine();
+				}
+			}
+		}
+		catch (Exception ignored) {
+		}
+		finally {
+			if (writer != null) {
+				try {
+					writer.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
+	}
+
+	private static File versionFile() {
+		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
+		if (dir == null) {
+			return null;
+		}
+		return new File(dir, "twigmark-sync-version.txt");
+	}
+
+	private static File versionCacheFile() {
+		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
+		if (dir == null) {
+			return null;
+		}
+		return new File(dir, "twigmark-sync-version-cache.txt");
+	}
+
 	private static File storeFile() {
 		final File dir = MindMapDataRootResolver.getApplicationConfigDirectory();
 		if (dir == null) {

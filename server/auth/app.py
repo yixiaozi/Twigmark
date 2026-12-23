@@ -592,6 +592,18 @@ def change_account_file(user_id: str, rel: str, content: Optional[bytes], messag
     ``content is None`` deletes the path. The checkout is updated to match,
     so a later desktop pull sees the same tree.
     """
+    return _change_account_file(user_id, rel, content, message, True)
+
+
+def change_account_file_live(user_id: str, rel: str, content: Optional[bytes]) -> dict[str, Any]:
+    """Add, replace, or delete one path in the live tree. Does not create a version."""
+    return _change_account_file(user_id, rel, content, "", False)
+
+
+def _change_account_file(
+    user_id: str, rel: str, content: Optional[bytes], message: str, versioned: bool
+) -> dict[str, Any]:
+    """Shared writer for a versioned commit or a live-only update."""
     safe = _normalize_rel_path(rel)
     if content is not None:
         base = safe.split("/")[-1]
@@ -631,6 +643,24 @@ def change_account_file(user_id: str, rel: str, content: Optional[bytes], messag
                 digest = sync_store.sha256_bytes(content)
                 sync_store.put_blob(conn, BLOBS_ROOT, user_id, digest, content, now)
                 entries.append({"path": safe, "blobHash": digest, "size": len(content)})
+            if not versioned:
+                current = {row["path"]: (row["blobHash"], int(row["size"])) for row in entries}
+                blobs = {}
+                if content is not None:
+                    blobs[safe] = content
+                published = sync_store.publish_live_tree(
+                    conn, BLOBS_ROOT, user_id, current, blobs, now
+                )
+                if content is None:
+                    full = os.path.join(_user_dir(user_id), *safe.split("/"))
+                    try:
+                        os.remove(full)
+                    except OSError:
+                        pass
+                else:
+                    write_user_file(user_id, safe, content)
+                conn.commit()
+                return published
             commit = sync_store.create_commit(
                 conn,
                 BLOBS_ROOT,
@@ -657,9 +687,10 @@ def change_account_file(user_id: str, rel: str, content: Optional[bytes], messag
 
 
 def commit_user_checkout(user_id: str, message: str) -> Optional[dict[str, Any]]:
-    """Commit the account checkout when a Java MCP tool changed files.
+    """Publish checkout changes from a Java MCP tool into the live tree.
 
-    Shared ``.data`` files already in the current commit stay in the tree.
+    This bumps the content revision. It does not create a history version.
+    Shared ``.data`` files already in the current tree stay in the tree.
     """
     root = _user_dir(user_id)
     now = _utc_now()
@@ -667,16 +698,14 @@ def commit_user_checkout(user_id: str, message: str) -> Optional[dict[str, Any]]
         conn = _connect()
         try:
             sync_store.ensure_sync_schema(conn)
-            head = sync_store.get_head(conn, user_id)
-            parent_id = head["id"] if head else None
+            sync_store.ensure_live(conn, user_id, now)
             previous: dict[str, tuple[str, int]] = {}
-            if parent_id:
-                rows = conn.execute(
-                    "SELECT path, blob_hash, size FROM sync_tree_entries WHERE commit_id = ?",
-                    (parent_id,),
-                ).fetchall()
-                for row in rows:
-                    previous[row["path"]] = (row["blob_hash"], int(row["size"]))
+            rows = conn.execute(
+                "SELECT path, blob_hash, size FROM sync_live_entries WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            for row in rows:
+                previous[row["path"]] = (row["blob_hash"], int(row["size"]))
             current: dict[str, tuple[str, int]] = {}
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = sorted(d for d in dirnames if not _should_skip_dir(d))
@@ -728,26 +757,19 @@ def commit_user_checkout(user_id: str, message: str) -> Optional[dict[str, Any]]
                         current[rel] = (sync_store.sha256_bytes(data), len(data))
             if current == previous:
                 return None
-            entries = []
-            for path, (digest, size) in sorted(current.items()):
+            blobs: dict[str, bytes] = {}
+            for path, (digest, size) in current.items():
+                old = previous.get(path)
+                if old is not None and old[0] == digest and old[1] == size:
+                    continue
                 blob = os.path.join(root, *path.split("/"))
                 with open(blob, "rb") as fh:
-                    data = fh.read()
-                sync_store.put_blob(conn, BLOBS_ROOT, user_id, digest, data, now)
-                entries.append({"path": path, "blobHash": digest, "size": size})
-            commit = sync_store.create_commit(
-                conn,
-                BLOBS_ROOT,
-                user_id,
-                parent_id,
-                message or "mcp",
-                entries,
-                now,
-                _normalize_rel_path,
+                    blobs[path] = fh.read()
+            published = sync_store.publish_live_tree(
+                conn, BLOBS_ROOT, user_id, current, blobs, now
             )
             conn.commit()
-            sync_store.delete_blob_files(BLOBS_ROOT, user_id, commit.pop("prunedBlobs", []))
-            return commit
+            return published
         finally:
             conn.close()
 

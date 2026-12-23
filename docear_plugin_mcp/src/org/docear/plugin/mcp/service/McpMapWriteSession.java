@@ -48,6 +48,7 @@ final class McpMapWriteSession {
 				throw new IllegalArgumentException(
 						"No mind map is open. Provide filePath to write to a specific .mm file.");
 			}
+			McpNodeMarks.begin(current);
 			return new McpMapWriteSession(current, current.getFile(), false);
 		}
 		final File file = McpMindMapService.resolveMindMapFileForWrite(filePath);
@@ -63,6 +64,7 @@ final class McpMapWriteSession {
 		}
 		if (openMap != null) {
 			ensureMapStyle(openMap);
+			McpNodeMarks.begin(openMap);
 			return new McpMapWriteSession(openMap, file, false);
 		}
 		final String cacheKey = file.getCanonicalPath();
@@ -70,6 +72,7 @@ final class McpMapWriteSession {
 			final MapModel cached = (MapModel) HEADLESS_CACHE.get(cacheKey);
 			if (cached != null && isSameFile(cached.getFile(), file)) {
 				ensureMapStyle(cached);
+				McpNodeMarks.begin(cached);
 				return new McpMapWriteSession(cached, file, true);
 			}
 		}
@@ -92,6 +95,7 @@ final class McpMapWriteSession {
 				it.remove();
 			}
 		}
+		McpNodeMarks.begin(loaded);
 		return new McpMapWriteSession(loaded, file, true);
 	}
 
@@ -165,6 +169,7 @@ final class McpMapWriteSession {
 	}
 
 	void save() {
+		McpNodeMarks.finish();
 		try {
 			final MFileManager fileManager = (MFileManager) MFileManager.getController();
 			if (fileManager.save(map, file)) {

@@ -54,9 +54,12 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 	private final AtomicBoolean scanning = new AtomicBoolean(false);
 	private final AtomicBoolean autoQueued = new AtomicBoolean(false);
 	private volatile TwigmarkSyncSnapshot.Delta delta = new TwigmarkSyncSnapshot.Delta(false, 0);
+	private volatile TwigmarkSyncSnapshot.Delta liveDelta = new TwigmarkSyncSnapshot.Delta(false, 0);
 	private volatile boolean serverKnown;
 	private volatile String serverCommitId = "";
 	private volatile int serverVersionCount = -1;
+	private volatile int unsyncedCount;
+	private volatile java.util.Set unsyncedPaths = java.util.Collections.emptySet();
 	private JLabel versionCell;
 	private volatile String compareError;
 	private JRibbonBand syncBand;
@@ -68,6 +71,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 	private JLabel[][] statValues;
 	private int statsGeneration;
 	private String statsKey = "";
+	private Map nodeCountByPath;
 
 	public ARibbonContributor getContributor(final Properties attributes) {
 		return new ARibbonContributor() {
@@ -204,7 +208,8 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 						}
 					};
 					final TwigmarkAuthClient.SyncResult merged = client.mergePull(root, progress);
-					delta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
+					liveDelta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
+					delta = versionDelta(root, liveDelta);
 					serverCommitId = merged.commitId == null ? TwigmarkSyncSnapshot.lastCommitId() : merged.commitId;
 					serverKnown = true;
 					readServerVersion(client);
@@ -245,7 +250,8 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 						if (needsCheckpoint(client)) {
 							pushed = client.checkpoint(notes[0]);
 						}
-						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
+						liveDelta = new TwigmarkAuthClient().dropUnchangedMaps(root, TwigmarkSyncSnapshot.compare(root));
+						delta = versionDelta(root, liveDelta);
 						serverCommitId = pushed.commitId == null ? "" : pushed.commitId;
 						readServerVersion(client);
 					}
@@ -325,6 +331,19 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		}
 	}
 
+	private static TwigmarkSyncSnapshot.Delta versionDelta(final File root, final TwigmarkSyncSnapshot.Delta fallback) {
+		if (!TwigmarkAuthClient.isSignedIn()) {
+			return fallback;
+		}
+		try {
+			return new TwigmarkAuthClient().compareToLastVersion(root);
+		}
+		catch (Exception ex) {
+			LogUtils.warn("Could not compare with the last version: " + ex.getMessage());
+			return fallback;
+		}
+	}
+
 	private static boolean needsCheckpoint(final TwigmarkAuthClient client) {
 		try {
 			final TwigmarkAuthClient.HeadState head = client.fetchHead();
@@ -350,10 +369,11 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		new Thread(new Runnable() {
 			public void run() {
 				try {
-					delta = TwigmarkSyncSnapshot.compare(root);
+					liveDelta = TwigmarkSyncSnapshot.compare(root);
 					if (TwigmarkAuthClient.isSignedIn()) {
-						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, delta);
+						liveDelta = new TwigmarkAuthClient().dropUnchangedMaps(root, liveDelta);
 					}
+					delta = versionDelta(root, liveDelta);
 					compareError = null;
 				}
 				catch (Exception ex) {
@@ -388,10 +408,11 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			public void run() {
 				boolean auto = false;
 				try {
-					delta = TwigmarkSyncSnapshot.compare(root);
+					liveDelta = TwigmarkSyncSnapshot.compare(root);
 					if (TwigmarkAuthClient.isSignedIn()) {
-						delta = new TwigmarkAuthClient().dropUnchangedMaps(root, delta);
+						liveDelta = new TwigmarkAuthClient().dropUnchangedMaps(root, liveDelta);
 					}
+					delta = versionDelta(root, liveDelta);
 					compareError = null;
 					serverKnown = false;
 					serverCommitId = "";
@@ -406,7 +427,15 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 							final boolean behind = head.live
 							        ? head.revision != TwigmarkSyncSnapshot.lastRevision()
 							        : serverCommitId.length() > 0 && !serverCommitId.equals(localCommit);
-							auto = (behind || delta.changed > 0) && !TwigmarkSyncActivity.isRunning();
+							try {
+								unsyncedPaths = client.unsyncedPaths(root);
+								unsyncedCount = unsyncedPaths.size();
+							}
+							catch (Exception syncEx) {
+								unsyncedCount = -1;
+							}
+							auto = (behind || liveDelta.changed > 0 || unsyncedCount > 0)
+							        && !TwigmarkSyncActivity.isRunning();
 						}
 						catch (Exception ex) {
 							compareError = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
@@ -434,6 +463,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			return;
 		}
 		filesPopup.setDelta(delta);
+		filesPopup.setUnsynced(unsyncedPaths);
 		syncBand.setToolTipText(delta.changes.isEmpty() ? delta.hoverHtml() : null);
 		showServerVersion();
 		scheduleStats();
@@ -458,7 +488,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 			showStatus(TextUtils.getText("ribbon.sync.unknown"));
 			return;
 		}
-		final int[] pending = pendingCounts(delta);
+		final int[] pending = pendingCounts(visibleDelta());
 		final boolean localPending = pending[0] + pending[1] > 0;
 		if (serverAhead && localPending) {
 			showStatus(pendingStatus(true, pending[0], pending[1]));
@@ -466,8 +496,11 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		else if (serverAhead) {
 			showStatus(TextUtils.getText("ribbon.sync.server_ahead"));
 		}
+		else if (unsyncedCount > 0) {
+			showStatus(unsyncedCount + " 个文件还没同步到服务器");
+		}
 		else if (localPending) {
-			showStatus(pendingStatus(false, pending[0], pending[1]));
+			showStatus("已同步到服务器，" + pendingStatus(false, pending[0], pending[1]));
 		}
 		else if (serverKnown) {
 			showStatus(TextUtils.getText("ribbon.sync.in_sync"));
@@ -609,6 +642,7 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		}
 		statsKey = key;
 		statsGeneration++;
+		nodeCountByPath = null;
 		final TwigmarkSyncSnapshot.Delta snapshot = delta;
 		final int[] files = fileCounts(snapshot);
 		if (snapshot.changes.isEmpty()) {
@@ -636,13 +670,83 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 				SwingUtilities.invokeLater(new Runnable() {
 					public void run() {
 						if (generation == statsGeneration) {
-							applyStats(files, stats.total);
+							nodeCountByPath = stats.byPath;
 							filesPopup.setNodeCounts(stats.byPath);
+							applyStats(fileCounts(visibleDelta()), stats.total);
+							if (!TwigmarkSyncActivity.isRunning()) {
+								refreshLabel();
+							}
 						}
 					}
 				});
 			}
 		}, "twigmark-diff-stats").start();
+	}
+
+	/** Maps whose nodes match the last version stay out of the pending count. */
+	private TwigmarkSyncSnapshot.Delta visibleDelta() {
+		if (nodeCountByPath == null || delta == null || delta.changes.isEmpty()) {
+			return delta;
+		}
+		final java.util.List kept = new java.util.ArrayList();
+		final java.util.List lines = new java.util.ArrayList();
+		for (int i = 0; i < delta.changes.size(); i++) {
+			final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) delta.changes.get(i);
+			if (unchangedNodeMap(change)) {
+				continue;
+			}
+			kept.add(change);
+			lines.add(change.label());
+		}
+		return new TwigmarkSyncSnapshot.Delta(delta.hasBaseline, kept.size(), lines, kept);
+	}
+
+	private boolean unchangedNodeMap(final TwigmarkSyncSnapshot.Change change) {
+		if (nodeCountByPath == null || change == null || change.directory || !"修改".equals(change.kind)) {
+			return false;
+		}
+		if (change.path == null || !change.path.toLowerCase().endsWith(".mm")) {
+			return false;
+		}
+		final int[] count = (int[]) nodeCountByPath.get(change.path);
+		if (count == null || count.length < 3 || count[0] != 0 || count[1] != 0 || count[2] != 0) {
+			return false;
+		}
+		return count.length < 4 || count[3] == 0;
+	}
+
+	private static boolean encryptedMap(final File file) {
+		if (file == null || !file.isFile()) {
+			return false;
+		}
+		java.io.FileInputStream in = null;
+		try {
+			in = new java.io.FileInputStream(file);
+			final byte[] buf = new byte[8192];
+			final String needle = "ENCRYPTED_CONTENT";
+			String tail = "";
+			int n;
+			while ((n = in.read(buf)) >= 0) {
+				final String chunk = tail + new String(buf, 0, n, "ISO-8859-1");
+				if (chunk.indexOf(needle) >= 0) {
+					return true;
+				}
+				tail = chunk.length() > needle.length() ? chunk.substring(chunk.length() - needle.length()) : chunk;
+			}
+			return false;
+		}
+		catch (Exception ex) {
+			return false;
+		}
+		finally {
+			if (in != null) {
+				try {
+					in.close();
+				}
+				catch (Exception ignored) {
+				}
+			}
+		}
 	}
 
 	private static String pendingStatus(final boolean serverAhead, final int maps, final int files) {
@@ -719,25 +823,27 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 		int added = 0;
 		int deleted = 0;
 		int modified = 0;
-		int seen = 0;
 		if (!TwigmarkAuthClient.isSignedIn()) {
 			return new NodeStats(new int[] { -2, 0, 0 }, byPath);
 		}
 		try {
 			final TwigmarkAuthClient client = new TwigmarkAuthClient();
-			for (int i = 0; i < snapshot.changes.size() && seen < 40; i++) {
+			for (int i = 0; i < snapshot.changes.size(); i++) {
 				final TwigmarkSyncSnapshot.Change change = (TwigmarkSyncSnapshot.Change) snapshot.changes.get(i);
 				if (change.directory || !change.path.toLowerCase().endsWith(".mm")) {
 					continue;
 				}
-				seen++;
 				final File local = root == null ? null : new File(root, change.path.replace('/', File.separatorChar));
 				final String basePath = change.fromPath.length() > 0 ? change.fromPath : change.path;
 				final File server = "新增".equals(change.kind) ? null : baseCopy(client, basePath);
 				final File right = local != null && local.isFile() ? local : null;
-				final int[] count = MindMapCompareDialog.countNodeChanges(server, right);
+				int[] count = MindMapCompareDialog.countNodeChanges(server, right);
 				if (count[0] < 0) {
 					continue;
+				}
+				if (count[0] == 0 && count[1] == 0 && count[2] == 0
+				        && (encryptedMap(server) || encryptedMap(right))) {
+					count = new int[] { 0, 0, 0, 1 };
 				}
 				byPath.put(change.path, count);
 				added += count[0];
@@ -753,7 +859,10 @@ public class TwigmarkSyncRibbonContributor implements IRibbonContributorFactory 
 	}
 
 	private static File baseCopy(final TwigmarkAuthClient client, final String path) throws Exception {
-		final String hash = TwigmarkSyncSnapshot.baseHash(TwigmarkSyncSnapshot.lastCommitId(), path);
+		String hash = TwigmarkSyncSnapshot.versionHash(TwigmarkSyncSnapshot.lastCommitId(), path);
+		if (hash == null || hash.length() == 0) {
+			hash = TwigmarkSyncSnapshot.baseHash(TwigmarkSyncSnapshot.lastCommitId(), path);
+		}
 		if (hash == null || hash.length() == 0) {
 			return client.materializeCommitted(path);
 		}

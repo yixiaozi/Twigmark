@@ -363,6 +363,61 @@ def live_commit_entries(conn: sqlite3.Connection, user_id: str, now: int) -> lis
     ]
 
 
+def publish_live_tree(
+    conn: sqlite3.Connection,
+    blobs_root: str,
+    user_id: str,
+    current: dict[str, tuple[str, int]],
+    blobs: dict[str, bytes],
+    now: int,
+) -> dict[str, Any]:
+    """Replace the live tree with ``current`` and bump the revision. No history version."""
+    ensure_live(conn, user_id, now)
+    previous = {
+        row["path"]: (row["blob_hash"], int(row["size"]))
+        for row in conn.execute(
+            "SELECT path, blob_hash, size FROM sync_live_entries WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    }
+    updated: list[str] = []
+    deleted: list[str] = []
+    for path, (digest, size) in current.items():
+        old = previous.get(path)
+        if old is not None and old[0] == digest and old[1] == size:
+            continue
+        data = blobs.get(path)
+        if data is None:
+            raise SyncError(400, "missing_blob", f"缺少内容: {path}")
+        put_blob(conn, blobs_root, user_id, digest, data, now)
+        conn.execute(
+            "INSERT INTO sync_live_entries(user_id, path, blob_hash, size) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, path) DO UPDATE SET blob_hash = excluded.blob_hash, size = excluded.size",
+            (user_id, path, digest, size),
+        )
+        updated.append(path)
+    for path in previous:
+        if path not in current:
+            conn.execute(
+                "DELETE FROM sync_live_entries WHERE user_id = ? AND path = ?",
+                (user_id, path),
+            )
+            deleted.append(path)
+    if not updated and not deleted:
+        row = conn.execute(
+            "SELECT revision FROM sync_live WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return {"revision": int(row["revision"]) if row is not None else 0, "updated": [], "deleted": [], "changed": False}
+    revision = int(
+        conn.execute("SELECT revision FROM sync_live WHERE user_id = ?", (user_id,)).fetchone()["revision"]
+    ) + 1
+    conn.execute(
+        "UPDATE sync_live SET revision = ?, updated_at = ? WHERE user_id = ?",
+        (revision, now, user_id),
+    )
+    return {"revision": revision, "updated": updated, "deleted": deleted, "changed": True}
+
+
 def mark_checkpoint(conn: sqlite3.Connection, user_id: str, revision: int) -> None:
     conn.execute(
         "UPDATE sync_live SET checkpoint_revision = ? WHERE user_id = ?",
