@@ -570,6 +570,10 @@ final class SyncHistoryDialog extends JDialog {
 			commitBody.setText(commitBody.getText() + "\n目录更名不能按一条恢复，请选里面的文件。");
 			return;
 		}
+		if (org.docear.plugin.core.auth.SharedConfigSync.isLocalOnlyPath(file.path)) {
+			commitBody.setText(commitBody.getText() + "\n这是本机配置，不从同步历史恢复。");
+			return;
+		}
 		final int index = historyList.getSelectedIndex();
 		final String version = index >= 0 && index < rows.size() ? ((Row) rows.get(index)).version : "当时";
 		final int answer = JOptionPane.showConfirmDialog(this,
@@ -592,6 +596,9 @@ final class SyncHistoryDialog extends JDialog {
 					SyncFileRestore.saveIfOpen(current);
 					final File backup = SyncFileRestore.backup(current);
 					SyncFileRestore.replace(current, data);
+					if (org.docear.plugin.core.auth.SharedConfigSync.isSharedLibraryPath(file.path)) {
+						org.docear.plugin.core.auth.SharedConfigSync.applyDownloadedShared(root);
+					}
 					message = backup == null ? "已恢复这一份。" : "已恢复这一份。原来的文件备份在 " + backup.getAbsolutePath();
 				}
 				catch (Exception ex) {

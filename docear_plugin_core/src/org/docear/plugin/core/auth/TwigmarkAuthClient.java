@@ -187,6 +187,7 @@ public final class TwigmarkAuthClient {
 			throw new IOException("Local sync root is not a directory");
 		}
 		SharedConfigSync.export(localRoot);
+		SharedConfigSync.publishLiveShared(localRoot);
 		final List files = new ArrayList();
 		collectFiles(localRoot, localRoot, files);
 		report(progress, "scan", 0, files.size(), "");
@@ -284,6 +285,8 @@ public final class TwigmarkAuthClient {
 		if (!localRoot.exists() && !localRoot.mkdirs()) {
 			throw new IOException("Cannot create sync root: " + localRoot.getAbsolutePath());
 		}
+		SharedConfigSync.export(localRoot);
+		SharedConfigSync.publishLiveShared(localRoot);
 		report(progress, "pull", 0, 0, "");
 		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
 		final String commitId = extractNestedString(headJson, "head", "id");
@@ -315,7 +318,8 @@ public final class TwigmarkAuthClient {
 		report(progress, "download", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
-			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)) {
+			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)
+			        || SharedConfigSync.isLocalOnlyPath(entry.path)) {
 				continue;
 			}
 			wanted.add(entry.path);
@@ -341,6 +345,9 @@ public final class TwigmarkAuthClient {
 			}
 		}
 		report(progress, "download", downloaded, remoteEntries.size(), "");
+		if (styleUpdated || sharedUpdated) {
+			SharedConfigSync.applyDownloadedShared(localRoot);
+		}
 		if (styleUpdated) {
 			WorkspaceStyleReload.schedule();
 		}
@@ -462,6 +469,8 @@ public final class TwigmarkAuthClient {
 		if (!localRoot.exists() && !localRoot.mkdirs()) {
 			throw new IOException("Cannot create sync root: " + localRoot.getAbsolutePath());
 		}
+		SharedConfigSync.export(localRoot);
+		SharedConfigSync.publishLiveShared(localRoot);
 		report(progress, "pull", 0, 0, "");
 		final String headJson = request("GET", "/api/sync/head", null, requireToken(), null);
 		TwigmarkLastContact.rememberNow();
@@ -498,7 +507,8 @@ public final class TwigmarkAuthClient {
 		report(progress, "check", 0, remoteEntries.size(), "");
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
-			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)) {
+			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)
+			        || SharedConfigSync.isLocalOnlyPath(entry.path)) {
 				continue;
 			}
 			report(progress, "check", i + 1, remoteEntries.size(), entry.path);
@@ -573,6 +583,9 @@ public final class TwigmarkAuthClient {
 			else {
 				kept++;
 			}
+		}
+		if (styleUpdated || sharedUpdated) {
+			SharedConfigSync.applyDownloadedShared(localRoot);
 		}
 		if (styleUpdated) {
 			WorkspaceStyleReload.schedule();
@@ -1375,6 +1388,7 @@ public final class TwigmarkAuthClient {
 		final List files = new ArrayList();
 		if (root != null && root.isDirectory()) {
 			SharedConfigSync.export(root);
+			SharedConfigSync.publishLiveShared(root);
 			collectFiles(root, root, files);
 		}
 		return files;
@@ -1407,8 +1421,10 @@ public final class TwigmarkAuthClient {
 			final File child = children[i];
 			final String name = child.getName();
 			final String relative = prefix.length() == 0 ? name : prefix + "/" + name;
-			if (".data".equals(name) && child.isDirectory() && dir.equals(root)) {
-				collectSharedConfig(child, out);
+			if (child.isDirectory() && dir.equals(root) && SharedConfigSync.isRootConfigDirectory(name)) {
+				if (".data".equals(name)) {
+					collectSharedConfig(child, out);
+				}
 				continue;
 			}
 			if (shouldSkipDir(name) && child.isDirectory()) {
@@ -1473,18 +1489,7 @@ public final class TwigmarkAuthClient {
 	}
 
 	private static boolean isSharedConfigPath(final String relativePath) {
-		return TwigmarkSyncIgnore.SYNC_PATH.equals(relativePath)
-		        || ".data/tag-colors.properties".equals(relativePath)
-		        || ".data/workspace-item-colors.properties".equals(relativePath)
-		        || ".data/tag-groups.properties".equals(relativePath)
-		        || ".data/favorite-tag-groups.properties".equals(relativePath)
-		        || ".data/map-tab-groups.properties".equals(relativePath)
-		        || isSessionOpenMapsPath(relativePath)
-		        || ".data/auto.mmfilter".equals(relativePath)
-		        || ".data/ribbons/accelerator-windows.properties".equals(relativePath)
-		        || ".data/templates/standard.mm".equals(relativePath)
-		        || isFavoritesSettingsPath(relativePath)
-		        || SharedConfigSync.isSyncedPath(relativePath);
+		return SharedConfigSync.isSharedLibraryPath(relativePath);
 	}
 
 	/** Colors, groups, and favorites. Downloading one of these refreshes the open window. */
@@ -1495,14 +1500,6 @@ public final class TwigmarkAuthClient {
 		        || ".data/favorite-tag-groups.properties".equals(relativePath)
 		        || ".data/map-tab-groups.properties".equals(relativePath)
 		        || isFavoritesSettingsPath(relativePath);
-	}
-
-	private static boolean isSessionOpenMapsPath(final String relativePath) {
-		if (relativePath == null || !relativePath.startsWith(".data/")) {
-			return false;
-		}
-		final String name = relativePath.substring(".data/".length());
-		return name.startsWith("session-open-maps") && name.endsWith(".properties") && name.indexOf('/') < 0;
 	}
 
 	private static boolean isFavoritesSettingsPath(final String relativePath) {

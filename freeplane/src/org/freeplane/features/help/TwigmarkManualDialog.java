@@ -135,7 +135,7 @@ public final class TwigmarkManualDialog extends JDialog {
 	}
 
 	private static String pageLocal() {
-		return page("留在本机的文件", "<p><code>.data</code> 里其余内容不会上传。包括：</p><ul>"
+		return page("留在本机的文件", "<p>配置目录如果叫 <code>data</code> 或 <code>_data</code>，整份都留在这台电脑。共用的设置会先写到 <code>.data</code> 再同步。<code>.data</code> 里其余内容不会上传。包括：</p><ul>"
 		        + "<li>时间轴的本机操作记录、窗口位置</li>"
 		        + "<li>键盘记录、剪贴板、审计库、日志</li>"
 		        + "<li>同步自己的账本 <code>twigmark-sync-snapshot.txt</code></li>"

@@ -76,6 +76,141 @@ public final class SharedConfigSync {
 		        || ".data/formats.xml".equals(relativePath);
 	}
 
+	/** Shared preferences always travel under {@code .data/}, whichever folder this computer uses. */
+	public static boolean isSharedLibraryPath(final String relativePath) {
+		if (relativePath == null) {
+			return false;
+		}
+		final String path = relativePath.replace('\\', '/');
+		return TwigmarkSyncIgnore.SYNC_PATH.equals(path) || ".data/tag-colors.properties".equals(path)
+		        || ".data/workspace-item-colors.properties".equals(path) || ".data/tag-groups.properties".equals(path)
+		        || ".data/favorite-tag-groups.properties".equals(path) || ".data/map-tab-groups.properties".equals(path)
+		        || isSessionOpenMapsPath(path) || ".data/auto.mmfilter".equals(path)
+		        || ".data/ribbons/accelerator-windows.properties".equals(path)
+		        || ".data/templates/standard.mm".equals(path) || isFavoritesSettingsPath(path) || isSyncedPath(path);
+	}
+
+	/**
+	 * Library-root {@code data} and {@code _data} are this computer's config folders.
+	 * Other files under {@code .data} stay local too. None of these belong on the server.
+	 */
+	public static boolean isLocalOnlyPath(final String relativePath) {
+		if (relativePath == null || relativePath.length() == 0) {
+			return false;
+		}
+		final String path = relativePath.replace('\\', '/');
+		if ("data".equals(path) || path.startsWith("data/") || "_data".equals(path) || path.startsWith("_data/")) {
+			return true;
+		}
+		if (".data".equals(path)) {
+			return true;
+		}
+		return path.startsWith(".data/") && !isSharedLibraryPath(path);
+	}
+
+	static boolean isRootConfigDirectory(final String name) {
+		return ".data".equals(name) || "data".equals(name) || "_data".equals(name);
+	}
+
+	/**
+	 * Copy the live shared preferences into the library {@code .data} folder before a scan.
+	 * A computer whose config folder is {@code data} still publishes the same server paths.
+	 */
+	public static synchronized void publishLiveShared(final File root) {
+		copyShared(liveConfigDirectory(), stagingDirectory(root));
+	}
+
+	/** After a download, put the shared preferences back into this computer's config folder. */
+	public static synchronized void applyDownloadedShared(final File root) {
+		copyShared(stagingDirectory(root), liveConfigDirectory());
+	}
+
+	private static boolean isSessionOpenMapsPath(final String path) {
+		if (path == null || !path.startsWith(".data/")) {
+			return false;
+		}
+		final String name = path.substring(".data/".length());
+		return name.startsWith("session-open-maps") && name.endsWith(".properties") && name.indexOf('/') < 0;
+	}
+
+	private static boolean isFavoritesSettingsPath(final String path) {
+		final String prefix = ".data/";
+		final String suffix = "/favorites.settings";
+		if (path == null || !path.startsWith(prefix) || !path.endsWith(suffix)) {
+			return false;
+		}
+		final String middle = path.substring(prefix.length(), path.length() - suffix.length());
+		return middle.length() > 0 && middle.indexOf('/') < 0;
+	}
+
+	private static File stagingDirectory(final File root) {
+		return root == null ? null : new File(root, ".data");
+	}
+
+	private static File liveConfigDirectory() {
+		try {
+			return MindMapDataRootResolver.getApplicationConfigDirectory();
+		}
+		catch (final Exception e) {
+			return null;
+		}
+	}
+
+	private static void copyShared(final File from, final File to) {
+		if (from == null || to == null || !from.isDirectory() || sameDirectory(from, to)) {
+			return;
+		}
+		if (!to.exists() && !to.mkdirs()) {
+			return;
+		}
+		copyIfDifferent(new File(from, "tag-colors.properties"), new File(to, "tag-colors.properties"));
+		copyIfDifferent(new File(from, "workspace-item-colors.properties"), new File(to, "workspace-item-colors.properties"));
+		copyIfDifferent(new File(from, "tag-groups.properties"), new File(to, "tag-groups.properties"));
+		copyIfDifferent(new File(from, "favorite-tag-groups.properties"), new File(to, "favorite-tag-groups.properties"));
+		copyIfDifferent(new File(from, "map-tab-groups.properties"), new File(to, "map-tab-groups.properties"));
+		copyIfDifferent(new File(from, "auto.mmfilter"), new File(to, "auto.mmfilter"));
+		copyIfDifferent(new File(from, "scanner.xml"), new File(to, "scanner.xml"));
+		copyIfDifferent(new File(from, "formats.xml"), new File(to, "formats.xml"));
+		copyIfDifferent(new File(new File(from, "ribbons"), "accelerator-windows.properties"),
+		        new File(new File(to, "ribbons"), "accelerator-windows.properties"));
+		copyIfDifferent(new File(new File(from, "templates"), "standard.mm"),
+		        new File(new File(to, "templates"), "standard.mm"));
+		final File[] children = from.listFiles();
+		if (children == null) {
+			return;
+		}
+		for (int i = 0; i < children.length; i++) {
+			final File child = children[i];
+			final String name = child.getName();
+			if (child.isFile() && name.startsWith("session-open-maps") && name.endsWith(".properties")) {
+				copyIfDifferent(child, new File(to, name));
+			}
+			else if (child.isDirectory()) {
+				copyIfDifferent(new File(child, "favorites.settings"), new File(new File(to, name), "favorites.settings"));
+			}
+		}
+	}
+
+	private static boolean sameDirectory(final File left, final File right) {
+		try {
+			return left.getCanonicalFile().equals(right.getCanonicalFile());
+		}
+		catch (final IOException e) {
+			return left.getAbsoluteFile().equals(right.getAbsoluteFile());
+		}
+	}
+
+	private static void copyIfDifferent(final File source, final File dest) {
+		if (source == null || dest == null || !source.isFile()) {
+			return;
+		}
+		final byte[] bytes = readBytes(source);
+		if (bytes.length == 0 && source.length() > 0) {
+			return;
+		}
+		writeIfChanged(dest, bytes);
+	}
+
 	/** Refresh portable files from the live settings before a scan or upload. */
 	public static synchronized void export(final File root) {
 		if (root == null || applying > 0) {
