@@ -321,7 +321,8 @@ public final class TwigmarkAuthClient {
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
 			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)
-			        || SharedConfigSync.isLocalOnlyPath(entry.path)) {
+			        || SharedConfigSync.isLocalOnlyPath(entry.path)
+			        || skipDamagedLibraryPath(localRoot, entry.path)) {
 				continue;
 			}
 			wanted.add(entry.path);
@@ -520,7 +521,8 @@ public final class TwigmarkAuthClient {
 		for (int i = 0; i < remoteEntries.size(); i++) {
 			final TreeEntry entry = (TreeEntry) remoteEntries.get(i);
 			if (TwigmarkSyncIgnore.FILE_NAME.equals(entry.path) || ignore.excludes(entry.path, false)
-			        || SharedConfigSync.isLocalOnlyPath(entry.path)) {
+			        || SharedConfigSync.isLocalOnlyPath(entry.path)
+			        || skipDamagedLibraryPath(localRoot, entry.path)) {
 				continue;
 			}
 			report(progress, "check", i + 1, remoteEntries.size(), entry.path);
@@ -668,6 +670,9 @@ public final class TwigmarkAuthClient {
 		for (int i = 0; i < files.size(); i++) {
 			final File file = (File) files.get(i);
 			final String rel = syncRelativePath(localRoot, file);
+			if (skipDamagedLibraryPath(localRoot, rel)) {
+				continue;
+			}
 			current.put(rel, file);
 		}
 		final List changes = new ArrayList();
@@ -682,6 +687,9 @@ public final class TwigmarkAuthClient {
 			final Map.Entry item = (Map.Entry) currentIt.next();
 			final String rel = String.valueOf(item.getKey());
 			final File file = (File) item.getValue();
+			if (skipDamagedLibraryPath(localRoot, rel)) {
+				continue;
+			}
 			if (!includeKept && wasKept(rel)) {
 				skipped++;
 				continue;
@@ -1866,6 +1874,14 @@ public final class TwigmarkAuthClient {
 		}
 		final String middle = relativePath.substring(prefix.length(), relativePath.length() - suffix.length());
 		return middle.length() > 0 && middle.indexOf('/') < 0;
+	}
+
+	/** Mojibake copies of a real library path must not be downloaded or uploaded again. */
+	private static boolean skipDamagedLibraryPath(final File root, final String relativePath) {
+		if (org.freeplane.core.util.MindMapMojibakePath.isMisreadTwin(root, relativePath)) {
+			return true;
+		}
+		return org.freeplane.core.util.MindMapMojibakePath.isDamagedLatin1(relativePath);
 	}
 
 	private static boolean shouldSkipDir(final String name) {

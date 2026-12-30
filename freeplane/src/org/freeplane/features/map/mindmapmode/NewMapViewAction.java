@@ -39,7 +39,14 @@ class NewMapViewAction extends AFreeplaneAction {
 	}
 
 	public void actionPerformed(final ActionEvent e) {
+		// A mind map stays in one tab. Opening another view only focuses the map already open.
 		final MapModel map = Controller.getCurrentController().getMap();
-		Controller.getCurrentModeController().getMapController().newMapView(map);
+		if (map == null) {
+			return;
+		}
+		final java.util.List views = Controller.getCurrentController().getMapViewManager().getViews(map);
+		if (views != null && !views.isEmpty()) {
+			Controller.getCurrentController().getMapViewManager().changeToMapView((java.awt.Component) views.get(0));
+		}
 	}
 }

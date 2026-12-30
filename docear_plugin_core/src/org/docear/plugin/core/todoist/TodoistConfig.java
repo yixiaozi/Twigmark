@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.util.Properties;
 
 import org.freeplane.core.resources.ResourceController;
@@ -147,7 +149,7 @@ public final class TodoistConfig {
 		if (path == null || path.length() == 0) {
 			return resolveDefaultImportTargetFile();
 		}
-		return new File(path);
+		return org.freeplane.core.util.MindMapMojibakePath.preferExisting(new File(path));
 	}
 
 	/**
@@ -171,17 +173,22 @@ public final class TodoistConfig {
 		try {
 			Properties props = new Properties();
 			if (file.isFile()) {
-				FileInputStream in = new FileInputStream(file);
+				final InputStreamReader reader = new InputStreamReader(new FileInputStream(file), "UTF-8");
 				try {
-					props.load(in);
+					props.load(reader);
 				}
 				finally {
-					in.close();
+					reader.close();
 				}
 			}
 			props.setProperty(key, value == null ? "" : value);
-			out = new FileOutputStream(file);
-			props.store(out, "Todoist integration (local only, do not commit)");
+			final OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+			try {
+				props.store(writer, "Todoist integration (local only, do not commit)");
+			}
+			finally {
+				writer.close();
+			}
 		}
 		catch (IOException e) {
 			LogUtils.warn("Todoist: could not write " + file.getPath(), e);
@@ -246,9 +253,14 @@ public final class TodoistConfig {
 		FileInputStream in = null;
 		try {
 			Properties props = new Properties();
-			in = new FileInputStream(file);
-			props.load(in);
-			return props.getProperty(key, defaultValue);
+			final InputStreamReader reader = new InputStreamReader(new FileInputStream(file), "UTF-8");
+			try {
+				props.load(reader);
+				return props.getProperty(key, defaultValue);
+			}
+			finally {
+				reader.close();
+			}
 		}
 		catch (IOException e) {
 			return defaultValue;
@@ -270,20 +282,25 @@ public final class TodoistConfig {
 		try {
 			Properties props = new Properties();
 			if (file.isFile()) {
-				FileInputStream in = new FileInputStream(file);
+				final InputStreamReader reader = new InputStreamReader(new FileInputStream(file), "UTF-8");
 				try {
-					props.load(in);
+					props.load(reader);
 				}
 				finally {
-					in.close();
+					reader.close();
 				}
 			}
 			props.setProperty(projectIdKey, projectId == null ? "" : projectId);
 			if (projectNameForStore != null) {
 				props.setProperty("todoist.project_id.name", projectNameForStore.trim());
 			}
-			out = new FileOutputStream(file);
-			props.store(out, "Todoist integration (local only, do not commit)");
+			final OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+			try {
+				props.store(writer, "Todoist integration (local only, do not commit)");
+			}
+			finally {
+				writer.close();
+			}
 		}
 		catch (IOException e) {
 			LogUtils.warn("Todoist: could not write " + file.getPath(), e);
@@ -311,8 +328,9 @@ public final class TodoistConfig {
 		FileInputStream in = null;
 		try {
 			Properties props = new Properties();
-			in = new FileInputStream(file);
-			props.load(in);
+			final InputStreamReader reader = new InputStreamReader(new FileInputStream(file), "UTF-8");
+			props.load(reader);
+			reader.close();
 			String token = props.getProperty("todoist.api_token", "").trim();
 			if (token.length() == 0) {
 				token = props.getProperty("key", "").trim();
@@ -344,17 +362,22 @@ public final class TodoistConfig {
 		try {
 			Properties props = new Properties();
 			if (file.isFile()) {
-				FileInputStream in = new FileInputStream(file);
+				final InputStreamReader reader = new InputStreamReader(new FileInputStream(file), "UTF-8");
 				try {
-					props.load(in);
+					props.load(reader);
 				}
 				finally {
-					in.close();
+					reader.close();
 				}
 			}
 			props.setProperty("todoist.api_token", token);
-			out = new FileOutputStream(file);
-			props.store(out, "Todoist integration (local only, do not commit)");
+			final OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(file), "UTF-8");
+			try {
+				props.store(writer, "Todoist integration (local only, do not commit)");
+			}
+			finally {
+				writer.close();
+			}
 		}
 		catch (IOException e) {
 			LogUtils.warn("Todoist: could not write " + file.getPath(), e);

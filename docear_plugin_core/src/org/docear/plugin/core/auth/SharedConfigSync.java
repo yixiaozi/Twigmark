@@ -310,6 +310,17 @@ public final class SharedConfigSync {
 		storeProperties(userFile, user, "user settings for the workspace");
 	}
 
+	private static boolean dropDamagedExpandedPath(final File root, final String relativePath) {
+		if (org.freeplane.core.util.MindMapMojibakePath.isMisreadTwin(root, relativePath)) {
+			return true;
+		}
+		if (!org.freeplane.core.util.MindMapMojibakePath.isDamagedLatin1(relativePath)) {
+			return false;
+		}
+		final File file = fileForRelative(root, relativePath);
+		return file == null || !file.exists();
+	}
+
 	private static byte[] expandedBytes(final File root) {
 		final Map previous = readLines(new File(new File(root, ".data"), "sync/workspace-expanded.properties"));
 		final Set live = new HashSet();
@@ -331,6 +342,9 @@ public final class SharedConfigSync {
 		while (it.hasNext()) {
 			final String line = (String) it.next();
 			if (!line.startsWith("rel:") || seen.contains(line)) {
+				continue;
+			}
+			if (dropDamagedExpandedPath(root, line.substring(4))) {
 				continue;
 			}
 			final File file = fileForRelative(root, line.substring(4));
@@ -368,6 +382,9 @@ public final class SharedConfigSync {
 		final Iterator it = lines.keySet().iterator();
 		while (it.hasNext()) {
 			final String line = (String) it.next();
+			if (line.startsWith("rel:") && dropDamagedExpandedPath(root, line.substring(4))) {
+				continue;
+			}
 			final String absolute = expansionToAbsolute(root, line);
 			if (absolute == null) {
 				if (line.startsWith("rel:")) {
@@ -514,6 +531,10 @@ public final class SharedConfigSync {
 			final String key = String.valueOf(entry.getKey());
 			String value = String.valueOf(entry.getValue());
 			if ("todoist.import_target".equals(key)) {
+				final String repaired = org.freeplane.core.util.MindMapMojibakePath.repair(value);
+				if (repaired != null && repaired.length() > 0) {
+					value = repaired;
+				}
 				value = relativizePath(root, value);
 			}
 			put(map, key, value);
@@ -532,6 +553,10 @@ public final class SharedConfigSync {
 			final Map.Entry entry = (Map.Entry) it.next();
 			String value = (String) entry.getValue();
 			if ("todoist.import_target".equals(entry.getKey())) {
+				final String repaired = org.freeplane.core.util.MindMapMojibakePath.repair(value);
+				if (repaired != null && repaired.length() > 0) {
+					value = repaired;
+				}
 				final File file = fileForRelative(root, value);
 				if (file == null) {
 					LogUtils.info("Todoist import target is outside the library and was skipped");
@@ -946,17 +971,17 @@ public final class SharedConfigSync {
 		if (file == null || !file.isFile()) {
 			return props;
 		}
-		FileInputStream in = null;
+		InputStreamReader reader = null;
 		try {
-			in = new FileInputStream(file);
-			props.load(in);
+			reader = new InputStreamReader(new FileInputStream(file), "UTF-8");
+			props.load(reader);
 		}
 		catch (final Exception ignore) {
 		}
 		finally {
-			if (in != null) {
+			if (reader != null) {
 				try {
-					in.close();
+					reader.close();
 				}
 				catch (final IOException ignore) {
 				}

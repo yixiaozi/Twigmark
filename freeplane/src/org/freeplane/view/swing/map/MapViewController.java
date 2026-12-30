@@ -59,7 +59,9 @@ import org.freeplane.core.resources.ResourceController;
 import org.freeplane.core.ui.MenuBuilder;
 import org.freeplane.core.ui.ribbon.RibbonBuilder;
 import org.freeplane.core.ui.ribbon.special.ZoomContributorFactory;
+import org.freeplane.core.util.Compat;
 import org.freeplane.core.util.LogUtils;
+import org.freeplane.core.util.MindMapFileIdentity;
 import org.freeplane.core.util.TextUtils;
 import org.freeplane.features.map.IMapSelection;
 import org.freeplane.features.map.IMapSelectionListener;
@@ -582,6 +584,11 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 	 * @see org.freeplane.core.frame.IMapViewController#newMapView(org.freeplane.core.model.MapModel, org.freeplane.core.modecontroller.ModeController)
 	 */
 	public void newMapView(final MapModel map, final ModeController modeController) {
+		final MapView existing = findOpenView(map);
+		if (existing != null) {
+			changeToMapView(existing);
+			return;
+		}
 		final MapView mapView = new MapView(map, modeController);
 		addToOrChangeInMapViews(mapView.getName(), mapView);
 		modeController.getMapController().addMapChangeListener(mapView);
@@ -653,11 +660,44 @@ public class MapViewController implements IMapViewManager , IMapViewChangeListen
 		mapViewChangeListeners.removeListener(pListener);
 	}
 
+	/** An already open view of this map, or of the same file. Null when it is not open. */
+	private MapView findOpenView(final MapModel map) {
+		if (map == null) {
+			return null;
+		}
+		final URL url = map.getURL();
+		for (final MapView openView : mapViewVector) {
+			final MapModel openMap = getModel(openView);
+			if (openMap == null) {
+				continue;
+			}
+			if (openMap == map) {
+				return openView;
+			}
+			if (url != null && sameFile(url, openMap.getURL())) {
+				return openView;
+			}
+		}
+		return null;
+	}
+
 	private boolean sameFile(final URL urlToCheck, final URL mapViewUrl) {
-		if (mapViewUrl == null) {
+		if (urlToCheck == null || mapViewUrl == null) {
 			return false;
 		}
 		if (urlToCheck.getProtocol().equals("file") && mapViewUrl.getProtocol().equals("file")) {
+			try {
+				final File left = Compat.urlToFile(urlToCheck);
+				final File right = Compat.urlToFile(mapViewUrl);
+				if (left != null && right != null) {
+					if (MindMapFileIdentity.isSameFile(left, right)) {
+						return true;
+					}
+					return left.getCanonicalPath().equalsIgnoreCase(right.getCanonicalPath());
+				}
+			}
+			catch (Exception ignored) {
+			}
 			return (new File(urlToCheck.getFile())).equals(new File(mapViewUrl.getFile()));
 		}
 		return urlToCheck.sameFile(mapViewUrl);
